@@ -36,6 +36,8 @@ pub struct Observation {
     pub head_sha: Option<String>,
     pub tree_sha: Option<String>,
     pub audit_sequence: Option<u64>,
+    /// A public GitHub issue or pull request URL in the disposable repository (live only).
+    pub reference: Option<String>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Scenario {
@@ -162,12 +164,16 @@ impl Report {
             .iter()
             .any(|s| s.name == name && s.outcome == Outcome::Pass && !s.observations.is_empty())
     }
+    /// Set only by the live driver after an error-free suite against GitHub itself.
+    pub(crate) fn mark_actual_live(&mut self) {
+        self.actual_live = self.mode == Mode::Live;
+    }
     pub fn curated_live(&self) -> Result<Vec<u8>> {
         ensure!(
             self.mode == Mode::Live && self.actual_live && self.exit_code() == 0,
             "actual complete live evidence required"
         );
-        // Live provenance is minted only by a future deployed execution driver, never imported JSON.
+        // Live provenance is minted only by the live driver's own execution, never imported JSON.
         self.json()
     }
     pub fn json(&self) -> Result<Vec<u8>> {
@@ -181,6 +187,7 @@ impl Report {
             self.blocked.iter().all(|code| [
                 "authorization",
                 "acceptance_section_missing",
+                "live_inputs",
                 "deployment_prerequisites",
                 "live_driver_and_gate_prerequisites",
                 "connected_test_support_disabled",
@@ -202,6 +209,14 @@ impl Report {
                 );
             }
         }
+        for reference in self
+            .scenarios
+            .iter()
+            .flat_map(|s| &s.observations)
+            .filter_map(|o| o.reference.as_deref())
+        {
+            ensure!(public_reference(reference), "invalid observed reference");
+        }
         let mut value = serde_json::to_value(self)?;
         value["outcome"] = serde_json::to_value(self.outcome())?;
         value["executed"] = serde_json::json!(
@@ -212,4 +227,23 @@ impl Report {
         );
         Ok(serde_json::to_vec_pretty(&value)?)
     }
+}
+
+/// `https://github.com/<owner>/<repo>/(issues|pull)/<number>` and nothing else.
+fn public_reference(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    let name = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    parts.len() == 4
+        && name(parts[0])
+        && name(parts[1])
+        && matches!(parts[2], "issues" | "pull")
+        && !parts[3].is_empty()
+        && parts[3].bytes().all(|b| b.is_ascii_digit())
 }

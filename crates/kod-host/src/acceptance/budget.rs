@@ -87,6 +87,24 @@ impl SuiteBudget {
         }
         Ok(())
     }
+    /// A ledger that already carries `used`, as after a host restart during live acceptance.
+    /// Usage at or over a cap starts the ledger refused.
+    pub fn resume(cap: Spend, used: Spend) -> Result<Self> {
+        let budget = Self::new(cap)?;
+        *budget
+            .used
+            .lock()
+            .map_err(|_| anyhow::anyhow!("suite ledger unavailable"))? = used;
+        if used.requests >= cap.requests
+            || used.tokens >= cap.tokens
+            || used.cost_micro_usd >= cap.cost_micro_usd
+        {
+            budget
+                .refused
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(budget)
+    }
     /// True once any reservation was refused: the suite must stop scheduling work.
     pub fn refused(&self) -> bool {
         self.refused.load(std::sync::atomic::Ordering::SeqCst)
@@ -151,6 +169,34 @@ impl kod_llm_proxy::ReservationSink for SuiteSink {
             .unwrap_or_default();
         self.budget.settle(reserved, suite_spend(spend))
     }
+}
+
+/// What every model request of runs after `after_seq` has durably charged: reserved amounts
+/// until settled, then the settled usage (never less than what was dispatched). This is the
+/// suite's spend as the dispatcher database records it, so it survives a host crash.
+pub fn durable_spend_since(db: &std::path::Path, after_seq: i64) -> Result<Spend> {
+    // Read-only and never creating: the host creates its own database, owner-only.
+    if !db.exists() {
+        return Ok(Spend::default());
+    }
+    let c = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    c.busy_timeout(std::time::Duration::from_secs(5))?;
+    let mut statement = c.prepare(
+        "SELECT run_seq, count(*) FROM model_requests WHERE run_seq > ?1 GROUP BY run_seq",
+    )?;
+    let rows: Vec<(i64, i64)> = statement
+        .query_map([after_seq], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut total = Spend::default();
+    for (seq, requests) in rows {
+        let charge = kod_dispatcher::store::model_charge(&c, &kod_dispatcher::run_id(seq))?;
+        total.requests = total.requests.saturating_add(u64::try_from(requests)?);
+        total.tokens = total.tokens.saturating_add(charge.tokens);
+        total.cost_micro_usd = total
+            .cost_micro_usd
+            .saturating_add(charge.pico_usd.div_ceil(1_000_000));
+    }
+    Ok(total)
 }
 
 #[cfg(test)]

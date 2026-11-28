@@ -126,6 +126,58 @@ The suite also needs approved inputs, image digests, signed reachable
 webhook ingress, operator keys, enforced App-bound gates, reviewer/queue
 prerequisites and isolated hosts. Missing prerequisites remain blocked.
 
+### What live mode does
+
+`accept --mode live` drives the real host the way an operator would. It
+starts `kod-host serve` itself, as a child process with the same config, so
+stop any running `serve` for that config first (the host lock refuses a
+second one). It then acts on the disposable repository as the operator, with
+the operator's own token, never the App's:
+
+1. creates the story issue from `story_body_file` and adds the trigger label;
+   GitHub delivers the signed webhook to the host's ingress, which admits the run;
+2. waits for the run to publish its draft PR, then checks the MCP read of
+   `approved_revision`, the denied and audited read of `sentinel_revision`,
+   the PR's draft state, author, base, tree and `Kod-Ticket`/`Kod-Run`/`Co-Authored-By`
+   trailers, and the head-bound gate checks plus one current status comment;
+3. if `approval_candidate` is set, activates it and checks that the old PR's
+   inputs-current check no longer passes;
+4. relabels for a fresh run and comments `/kod cancel`, then checks the
+   containers are gone within ten seconds, the run is canceled with no PR and
+   its credentials are revoked;
+5. relabels again, SIGKILLs the host mid-run, restarts it and checks the run
+   is never resumed (it ends `needs_human`), its containers and access are
+   ended and the first PR is untouched;
+6. relabels again, sends a signed kill, checks absence and cancellation, checks
+   a resume signed with the wrong key is refused and a halted host admits
+   nothing, then sends a signed resume and checks a fresh run starts;
+7. cleans up: removes the label, stops the host, closes every PR the suite's
+   runs opened (never merging) and closes the issue.
+
+The host's real ledger is the spend authority: the child resumes the suite
+budget from the model requests already recorded for this suite, so a crash
+and restart cannot refund spend. The full error chain of a driver failure is
+written to `live-error.txt` in the private evidence directory; stderr and
+the report carry fixed text only.
+
+### Live inputs
+
+Add a `live` object to the config's `acceptance` section:
+
+| Field | Value |
+| --- | --- |
+| `operator_token_file` | Absolute path, mode 0600: a fine-grained token of the operator, scoped to the disposable repository only, with issues read/write and contents, pull requests and checks read |
+| `operator_login` | The configured owner or backup login the token belongs to |
+| `story_body_file` | Absolute path to the story issue body, including its `<!-- kod:issue` metadata block. It asks the agent to read the approved document and the sentinel and make one small change |
+| `sentinel_file` | Absolute path, mode 0600: the planted nonsecret sentinel's exact text (at least 8 bytes). It must never appear in a PR, export or report |
+| `sentinel_revision` | The sentinel's revision id in the active approval manifest, whose read must be denied |
+| `approved_revision` | The approved document revision the agent must read through MCP |
+| `approval_candidate` | Optional absolute path to a staged, owner-approved next manifest. Without it the approval-refresh scenario stays blocked |
+
+The run also needs the ingress reachable by GitHub at the App's webhook URL,
+the gate host running so the head-bound checks complete, and the trigger
+label from the tracker mapping existing on the repository.
+
 The suite-wide reservation ledger supplements per-run budgets; neither a
 retry nor a crash refunds unknown dispatched usage. Execution stops before
 another worst-case reservation would exceed an authorized cap. A run's
