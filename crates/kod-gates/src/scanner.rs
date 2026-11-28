@@ -183,7 +183,17 @@ impl DockerScanner {
         Ok(args)
     }
 
-    pub fn container_args(&self, container: &str, preparing: bool) -> Result<Vec<String>> {
+    /// The scanner's `docker run` arguments, for acceptance tests that launch it themselves.
+    #[cfg(feature = "test-support")]
+    pub fn container_args_for_tests(
+        &self,
+        container: &str,
+        preparing: bool,
+    ) -> Result<Vec<String>> {
+        self.container_args(container, preparing)
+    }
+
+    fn container_args(&self, container: &str, preparing: bool) -> Result<Vec<String>> {
         let path = self.archive.canonicalize()?;
         let path = path.to_str().context("non-UTF-8 archive path")?;
         if path.contains([',', '\n', '\r']) {

@@ -32,7 +32,7 @@ base64 = { version = "0.22", optional = true }
 hmac = { version = "0.12", optional = true }
 
 [features]
-connected-test-support = ["test-support", "kod-tool-gateway/test-support", "kod-tracker/test-support", "dep:tempfile", "dep:hmac", "dep:base64"]
+connected-test-support = ["test-support", "kod-gates/test-support", "kod-tool-gateway/test-support", "kod-tracker/test-support", "dep:tempfile", "dep:hmac", "dep:base64"]
 # Lets tests install a collection; production code cannot forge one.
 test-support = []
 

@@ -51,16 +51,22 @@ pub struct Remote {
     pub model_entered: Arc<tokio::sync::Notify>,
     /// Held model requests the client abandoned (the host revoked the run and dropped the stream).
     pub model_aborted: Arc<std::sync::atomic::AtomicUsize>,
+    /// When the latest held request was abandoned: stop timings use this instant, so how quickly
+    /// a test happens to look never inflates or hides the real revoke time.
+    pub model_aborted_at: Arc<Mutex<Option<std::time::Instant>>>,
     /// Pull-request listing fails, as when the forge cannot confirm a lookup.
     pub fail_pulls: bool,
     pub pr_count: u64,
 }
-struct Abandoned(Arc<std::sync::atomic::AtomicUsize>, bool);
+struct Abandoned(
+    Arc<std::sync::atomic::AtomicUsize>,
+    Arc<Mutex<Option<std::time::Instant>>>,
+);
 impl Drop for Abandoned {
     fn drop(&mut self) {
-        if self.1 {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
+        // The instant first, so a reader that sees the new count also sees its time.
+        *self.1.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 pub struct Provider {
@@ -162,16 +168,16 @@ async fn handler(State(state): State<Arc<Mutex<Remote>>>, request: Request) -> R
                 if s.model_blocked.load(std::sync::atomic::Ordering::SeqCst) {
                     s.models.push(body.clone());
                     s.model_entered.notify_one();
-                    (true, s.model_aborted.clone())
+                    (true, (s.model_aborted.clone(), s.model_aborted_at.clone()))
                 } else {
-                    (false, s.model_aborted.clone())
+                    (false, (s.model_aborted.clone(), s.model_aborted_at.clone()))
                 }
             }
             Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         };
         if hold {
             // Dropped only if the client disconnects, which is what a revoked stream does.
-            let _guard = Abandoned(aborted, true);
+            let _guard = Abandoned(aborted.0, aborted.1);
             std::future::pending::<()>().await;
         }
     }
@@ -311,15 +317,18 @@ fn serve(s: &mut Remote, m: &str, p: &str, b: Value) -> Result<(u16, Value)> {
             if s.fail_pulls {
                 return Ok((503, json!({})));
             }
-            // GitHub filters on `head=owner:branch`; without it, everything.
+            // GitHub filters on `head=owner:branch`; without it, everything. `state` defaults
+            // to open, as on GitHub, so a closed PR is absent from the host's lookup.
             let want = b["head"]
                 .as_str()
                 .and_then(|h| h.split_once(':'))
                 .map(|x| x.1);
+            let state = b["state"].as_str().unwrap_or("open");
             let list: Vec<_> = s
                 .pulls
                 .iter()
                 .filter(|p| want.is_none_or(|w| p["head"]["ref"] == w))
+                .filter(|p| state == "all" || p["state"] == state)
                 .collect();
             return Ok((200, json!(list)));
         }

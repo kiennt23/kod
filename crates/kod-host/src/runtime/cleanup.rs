@@ -93,10 +93,24 @@ impl Runtime {
         let local = self.adapters.model.revoke_all();
         self.adapters.tool.retire_all_access();
         self.global_confirmed.store(false, Ordering::Release);
+        let reaping = self
+            .global_cleanup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|j| j.is_finished());
         let remote = poll_cleanup(&self.global_cleanup, remote).inspect(|()| {
             self.global_confirmed.store(true, Ordering::Release);
             self.clear_confirmed_debt();
         });
+        if reaping {
+            let mut backoff = self.global_retry.lock().unwrap_or_else(|e| e.into_inner());
+            match &remote {
+                Ok(()) => *backoff = super::Backoff::default(),
+                // A finished attempt failed: `retry_cleanup` waits before spawning the next.
+                Err(_) => backoff.failed(Instant::now()),
+            }
+        }
         combined([local, remote])
     }
 

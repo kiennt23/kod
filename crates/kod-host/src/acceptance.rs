@@ -6,7 +6,7 @@ pub mod docker;
 mod evidence;
 mod report;
 use crate::config::FsConfig;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 pub use auth::{AcceptanceConfig, authorize};
 pub use budget::{Spend, SuiteBudget, SuiteSink};
 pub use report::{
@@ -23,10 +23,21 @@ const DOCKER_DEFAULT_CAPS: Spend = Spend {
     cost_micro_usd: 100_000_000,
 };
 
+/// Never used to spend: a live run without an acceptance section is always blocked.
+const LIVE_NO_CAPS: Spend = Spend {
+    requests: 1,
+    tokens: 1,
+    cost_micro_usd: 1,
+};
+
 pub fn preflight_report(mode: Mode, config: &FsConfig) -> Report {
     let mut report = Report::new(mode);
     match mode {
         Mode::Live => {
+            // Live never falls back to the Docker fixture caps: the owner's limits are required.
+            if config.acceptance.is_none() {
+                report.blocked.push("acceptance_section_missing".into());
+            }
             if authorize(config).is_err() {
                 report.blocked.push("authorization".into());
             }
@@ -65,9 +76,14 @@ pub async fn run(config: &FsConfig, evidence_path: &Path, mode: Mode) -> Result<
     let evidence_path = evidence::create(evidence_path)?;
     let mut report = preflight_report(mode, config);
     // One suite-wide ledger for every model request of this run; docker fixtures get a generous default.
-    let suite = Arc::new(SuiteBudget::new(match &config.acceptance {
-        Some(a) => a.caps(),
-        None => DOCKER_DEFAULT_CAPS,
+    let suite = Arc::new(SuiteBudget::new(match (&config.acceptance, mode) {
+        (Some(a), _) => a.caps(),
+        (None, Mode::Docker) => DOCKER_DEFAULT_CAPS,
+        // Preflight has blocked this run, so nothing reserves; the smallest cap keeps it so.
+        (None, Mode::Live) => {
+            ensure!(!report.blocked.is_empty(), "live acceptance without caps");
+            LIVE_NO_CAPS
+        }
     })?);
     if report.blocked.is_empty() {
         match mode {

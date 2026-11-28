@@ -489,11 +489,59 @@ fn a_failed_global_revocation_is_retried_until_debt_clears() {
         std::thread::yield_now();
     }
     until_ok("stop", || f.runtime.stop("run-1"));
-    // The dependency recovered; the worker's own polling must pay the debt, no restart needed.
+    // The dependency recovered; the worker's own retries must pay the debt, no restart needed.
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while f.runtime.cleanup_pending() {
         assert!(std::time::Instant::now() < end, "debt never cleared");
+        f.runtime.retry_cleanup();
         std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn reading_cleanup_debt_never_retries_and_retries_back_off() {
+    let execute: kod_host::runtime::Execute = Arc::new(|_, _, _, _| Ok(RunState::NeedsHuman));
+    let f = Fixture::start(execute);
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let failing = {
+        let a = attempts.clone();
+        move || {
+            a.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            anyhow::bail!("remote down")
+        }
+    };
+    // One failed global revocation leaves debt.
+    loop {
+        let e = f.runtime.revoke_all_with(failing.clone()).unwrap_err();
+        if format!("{e:#}").contains("remote down") {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    let after_first = attempts.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(after_first, 1);
+    // Health probes and the admission guard read the debt; that alone starts nothing.
+    for _ in 0..1000 {
+        assert!(f.runtime.cleanup_pending());
+    }
+    // Hammering the retry for 600ms spawns at most one new attempt: the first failure set a 1s
+    // backoff, so nothing new starts until it passes.
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(600);
+    while std::time::Instant::now() < end {
+        f.runtime.retry_cleanup_using(failing.clone());
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst),
+        after_first
+    );
+    // After the backoff the next retry runs, and success pays the debt.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while f.runtime.cleanup_pending() {
+        assert!(std::time::Instant::now() < end, "debt never cleared");
+        f.runtime.retry_cleanup_using(|| Ok(()));
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 

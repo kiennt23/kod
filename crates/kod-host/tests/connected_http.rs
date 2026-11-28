@@ -21,17 +21,51 @@ fn runs(f: &Fixture) -> i64 {
         .unwrap()
 }
 
+fn deliveries(f: &Fixture) -> (i64, i64) {
+    kod_dispatcher::store::open(&f.config.paths.dispatcher_db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*), coalesce(sum(done), 0) FROM deliveries",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn invalid_signature_is_rejected_and_doubled_delivery_is_idempotent() {
     let (_h, mut f) = start().await;
-    // A well-formed payload with a bad signature is refused for its signature.
-    let body = f.payload("labeled", "mallory").unwrap();
+    // A well-formed payload from an authorized actor, so a delivery really starts a run.
+    let body = f.payload("labeled", "kiennt23").unwrap();
+    // With a bad signature it is refused for its signature and records nothing.
     assert!(!f.webhook("bad", &body, false).await.unwrap().is_success());
+    assert_eq!(deliveries(&f).0, 0, "a badly signed delivery was stored");
     assert!(f.webhook("good", &body, true).await.unwrap().is_success());
-    // A redelivery is accepted without effect; an unauthorized actor never starts a run.
+    // The same delivery id again is accepted without effect.
     let again = f.webhook("good", &body, true).await.unwrap();
     assert!(again.is_success(), "{again}");
-    assert_eq!(runs(&f), 0);
+    // Wait until the dispatcher has handled everything it stored, then a little longer so a
+    // second run, if dedupe were broken, would have had time to appear.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let (total, done) = deliveries(&f);
+        if total > 0 && total == done && runs(&f) > 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < end,
+            "deliveries never handled: {total} stored, {done} done, {} runs",
+            runs(&f)
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(deliveries(&f).0, 1, "the redelivery was stored twice");
+    assert_eq!(
+        runs(&f),
+        1,
+        "an authorized delivery delivered twice must start exactly one run"
+    );
     f.shutdown().await.unwrap();
 }
 

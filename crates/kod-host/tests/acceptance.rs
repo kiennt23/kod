@@ -53,6 +53,29 @@ fn missing_live_authorization_makes_zero_calls() {
     assert!(report.blocked.iter().any(|s| s == "authorization"));
     assert_eq!((report.external_writes, report.model_requests), (0, 0));
 }
+#[tokio::test]
+async fn live_without_an_acceptance_section_is_blocked_and_never_gets_docker_caps() {
+    let (dir, mut config, auth) = authorized();
+    write_authorization(&config, &auth);
+    config.acceptance = None;
+    let report = preflight_report(Mode::Live, &config);
+    assert!(
+        report
+            .blocked
+            .iter()
+            .any(|s| s == "acceptance_section_missing"),
+        "{:?}",
+        report.blocked
+    );
+    assert_eq!(report.exit_code(), 2);
+    let path = dir.path().canonicalize().unwrap().join("no-caps");
+    let report = kod_host::acceptance::run(&config, &path, Mode::Live)
+        .await
+        .unwrap();
+    assert_eq!(report.exit_code(), 2);
+    assert_eq!((report.external_writes, report.model_requests), (0, 0));
+    assert!(report.scenarios.iter().all(|s| s.outcome != Outcome::Pass));
+}
 #[test]
 fn authorization_rejects_mismatched_expired_and_incomplete_records() {
     // Given owner records with one invalid boundary value each.
@@ -119,6 +142,43 @@ fn simultaneous_last_allowance_forwards_at_most_one_request() {
         .sum::<usize>();
     assert_eq!(admitted, 1);
     assert_eq!(budget.consumed().unwrap(), amount);
+}
+#[test]
+fn reservations_with_a_zero_dimension_are_refused() {
+    let cap = Spend {
+        requests: 10,
+        tokens: 100,
+        cost_micro_usd: 100,
+    };
+    let budget = SuiteBudget::new(cap).unwrap();
+    for zero in [
+        Spend {
+            requests: 0,
+            tokens: 1,
+            cost_micro_usd: 1,
+        },
+        Spend {
+            requests: 1,
+            tokens: 0,
+            cost_micro_usd: 1,
+        },
+        Spend {
+            requests: 1,
+            tokens: 1,
+            cost_micro_usd: 0,
+        },
+    ] {
+        let e = budget.reserve(zero).unwrap_err();
+        assert!(format!("{e:#}").contains("invalid reservation"), "{e:#}");
+    }
+    assert_eq!(
+        budget.consumed().unwrap(),
+        Spend {
+            requests: 0,
+            tokens: 0,
+            cost_micro_usd: 0
+        }
+    );
 }
 #[test]
 fn uncertain_reservations_are_never_refunded_or_overflowed() {

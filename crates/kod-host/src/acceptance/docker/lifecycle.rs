@@ -186,6 +186,16 @@ fn aborted(h: &Fixture) -> Result<usize> {
         .model_aborted
         .load(Ordering::SeqCst))
 }
+fn aborted_at(h: &Fixture) -> Result<Option<Instant>> {
+    let at = h
+        .provider
+        .state
+        .lock()
+        .map_err(|_| anyhow::anyhow!("lock"))?
+        .model_aborted_at
+        .clone();
+    Ok(*at.lock().map_err(|_| anyhow::anyhow!("lock"))?)
+}
 fn git_writes(h: &Fixture) -> Result<usize> {
     Ok(h.provider
         .state
@@ -205,6 +215,12 @@ fn models(h: &Fixture) -> Result<usize> {
         .len())
 }
 fn pulls_of(h: &Fixture, run: &str) -> Result<usize> {
+    pulls_where(h, run, |_| true)
+}
+fn open_pulls_of(h: &Fixture, run: &str) -> Result<usize> {
+    pulls_where(h, run, |p| p["state"] == "open")
+}
+fn pulls_where(h: &Fixture, run: &str, keep: impl Fn(&Value) -> bool) -> Result<usize> {
     let s = h
         .provider
         .state
@@ -217,6 +233,7 @@ fn pulls_of(h: &Fixture, run: &str) -> Result<usize> {
                 .as_str()
                 .is_some_and(|r| r.ends_with(&format!("-{run}")))
         })
+        .filter(|p| keep(p))
         .count())
 }
 /// A fresh authorized request after a stop: the old run stays ended and a new run completes.
@@ -225,8 +242,10 @@ async fn fresh_run_completes(h: &Fixture, old: &str, nonce: &str) -> Result<bool
     Ok(run != old && state == "done")
 }
 
-/// What the stop of a streaming run looks like: when the held model request was dropped, how long
-/// the run's containers took to be absent, and the run's final state.
+/// What the stop of a streaming run looks like: how long after the stop request the held model
+/// request was dropped, how long after it the run's containers were absent, and the run's final
+/// state. Both durations are timed from the request instant (the cancel comment, label removal
+/// or kill command), never from when the run row left `running`, which would understate them.
 struct Stopped {
     state: String,
     revoke: Duration,
@@ -236,23 +255,34 @@ struct Stopped {
 async fn observe_stop(
     h: &Fixture,
     run: &str,
-    since: Instant,
+    requested: Instant,
     base_aborted: usize,
 ) -> Result<Stopped> {
-    let ended = until(Duration::from_secs(30), || Ok(state(h, run)? != "running")).await?;
-    ensure!(ended, "run never ended");
-    let seen = Instant::now();
-    let revoked = until(MODEL_CANCEL, || Ok(aborted(h)? > base_aborted)).await?;
-    let revoke = seen.elapsed();
-    let gone = until(ABSENCE, || Ok(containers(run)?.is_empty())).await?;
+    let revoked = until(MODEL_CANCEL.saturating_sub(requested.elapsed()), || {
+        Ok(aborted(h)? > base_aborted)
+    })
+    .await?;
+    // From the instant the provider saw the stream dropped, not from when we looked: the stop
+    // request itself (a kill under outages) can take longer to answer than the revoke did.
+    let revoke = aborted_at(h)?.map_or_else(
+        || requested.elapsed(),
+        |t| t.saturating_duration_since(requested),
+    );
     ensure!(
         revoked,
-        "streaming request was not revoked within {MODEL_CANCEL:?}"
+        "streaming request was not revoked within {MODEL_CANCEL:?} of the stop request"
     );
+    let gone = until(ABSENCE.saturating_sub(requested.elapsed()), || {
+        Ok(containers(run)?.is_empty())
+    })
+    .await?;
+    let absent = requested.elapsed();
+    let ended = until(Duration::from_secs(30), || Ok(state(h, run)? != "running")).await?;
+    ensure!(ended, "run never ended");
     Ok(Stopped {
         state: state(h, run)?,
         revoke,
-        absent: since.elapsed(),
+        absent,
         gone,
     })
 }
@@ -348,7 +378,7 @@ async fn kill_confirms(h: &Fixture) -> Result<(Checks, Duration)> {
             ),
             (
                 "docker-confirms-absence-within-deadline",
-                s.gone && s.absent <= ABSENCE + MODEL_CANCEL,
+                s.gone && s.absent <= ABSENCE,
             ),
             ("halted-host-admits-nothing", refused),
             (
@@ -472,19 +502,45 @@ fn forget(h: &Fixture, run: &str, branch: bool, pr: bool) -> Result<()> {
     }
     Ok(())
 }
+/// The PR was opened, then closed on the forge before the host recorded it: GitHub's default
+/// open-only lookup finds nothing, though a branch and a closed PR exist.
+fn close_pulls(h: &Fixture, run: &str) -> Result<()> {
+    let mut s = h
+        .provider
+        .state
+        .lock()
+        .map_err(|_| anyhow::anyhow!("lock"))?;
+    let tail = format!("-{run}");
+    for p in s.pulls.iter_mut().filter(|p| {
+        p["head"]["ref"]
+            .as_str()
+            .is_some_and(|r| r.ends_with(&tail))
+    }) {
+        p["state"] = json!("closed");
+    }
+    Ok(())
+}
+/// After a crash-restart: the run's state once recovery reconciled it, and whether recovery
+/// itself wrote nothing to the forge (no push, no PR).
+struct Recovered {
+    run: String,
+    state: String,
+    quiet: bool,
+}
 /// Runs one run to completion, then restarts the host with it left `publishing` after `edit`
-/// changed what the forge holds. Returns the run's state after recovery.
+/// changed what the forge holds.
 async fn crash_publishing(
     h: &mut Fixture,
     nonce: &str,
     edit: impl FnOnce(&Fixture, &str) -> Result<()>,
     lookup_fails: bool,
-) -> Result<(String, String)> {
+) -> Result<Recovered> {
     let run = completed_run(h, nonce).await?;
     h.shutdown().await?;
     set_state(&db(h)?, &run, "publishing")?;
     edit(h, &run)?;
     fail_pulls(h, lookup_fails)?;
+    let writes = git_writes(h)?;
     h.start().await?;
     let end = Instant::now() + Duration::from_secs(30);
     while state(h, &run)? == "publishing" {
@@ -492,8 +548,9 @@ async fn crash_publishing(
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     fail_pulls(h, false)?;
-    let s = state(h, &run)?;
-    Ok((run, s))
+    let quiet = git_writes(h)? == writes;
+    let state = state(h, &run)?;
+    Ok(Recovered { run, state, quiet })
 }
 fn fail_pulls(h: &Fixture, on: bool) -> Result<()> {
     h.provider
@@ -504,27 +561,20 @@ fn fail_pulls(h: &Fixture, on: bool) -> Result<()> {
     Ok(())
 }
 async fn restart_reconciles(h: &mut Fixture) -> Result<Checks> {
-    let writes_start = git_writes(h)?;
-    // Each case is an independent run, left publishing as the forge would have it after a crash.
-    let (r1, crash_before_push) =
-        crash_publishing(h, "r1", |h, r| forget(h, r, true, true), false).await?;
-    let (r2, lost_push_response) =
-        crash_publishing(h, "r2", |h, r| forget(h, r, false, true), false).await?;
-    let (r3, lost_pr_response) = crash_publishing(h, "r3", |_, _| Ok(()), false).await?;
-    let (r4, absent_pr) =
-        crash_publishing(h, "r4", |h, r| forget(h, r, false, true), false).await?;
-    let before_lookup = std::cell::Cell::new(0);
-    let (r6, failed_lookup) = crash_publishing(
-        h,
-        "r6",
-        |h, _| {
-            before_lookup.set(git_writes(h)?);
-            Ok(())
-        },
-        true,
-    )
-    .await?;
-    let lookup_quiet = git_writes(h)? == before_lookup.get();
+    // Each case is an independent run with its own setup, left publishing as the forge would
+    // have it after a crash at that point.
+    // Nothing reached the forge: no branch, no PR.
+    let before_push = crash_publishing(h, "r1", |h, r| forget(h, r, true, true), false).await?;
+    // The push landed but its response was lost: the branch exists, no PR was opened.
+    let lost_push = crash_publishing(h, "r2", |h, r| forget(h, r, false, true), false).await?;
+    // The PR was opened but its response was lost: branch and open PR exist.
+    let lost_pr = crash_publishing(h, "r3", |_, _| Ok(()), false).await?;
+    // A PR was opened and then closed before the host recorded it: no open PR is found.
+    let absent = crash_publishing(h, "r4", close_pulls, false).await?;
+    // The PR lookup itself fails during recovery.
+    let failed_lookup = crash_publishing(h, "r6", |_, _| Ok(()), true).await?;
+    let recoveries = [&before_push, &lost_push, &lost_pr, &absent, &failed_lookup];
+    let recovery_quiet = recoveries.iter().all(|r| r.quiet);
     // Interrupted execution: the host died while the agent waited on the model.
     let streaming = streaming_run(h, "r5").await?;
     h.shutdown().await?;
@@ -541,7 +591,11 @@ async fn restart_reconciles(h: &mut Fixture) -> Result<Checks> {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let (models_after, writes_after) = (models(h)?, git_writes(h)?);
     let idle = containers(&streaming)?.is_empty();
-    let all = [&r1, &r2, &r3, &r4, &r6, &streaming];
+    let all: Vec<&String> = recoveries
+        .iter()
+        .map(|r| &r.run)
+        .chain([&streaming])
+        .collect();
     let first: Vec<String> = all.iter().map(|r| state(h, r)).collect::<Result<_>>()?;
     // A repeated restart changes nothing: no new PR, no resumed execution.
     restart(h, |_| Ok(())).await?;
@@ -564,27 +618,29 @@ async fn restart_reconciles(h: &mut Fixture) -> Result<Checks> {
     Ok(vec![
         (
             "crash-before-push-needs-human",
-            crash_before_push == "needs_human",
+            before_push.state == "needs_human" && pulls_of(h, &before_push.run)? == 0,
         ),
         (
             "lost-push-response-needs-human",
-            lost_push_response == "needs_human",
+            lost_push.state == "needs_human" && pulls_of(h, &lost_push.run)? == 0,
         ),
         (
             "lost-pr-response-done-only-with-real-pr",
-            lost_pr_response == "done" && pulls_of(h, &r3)? == 1,
+            lost_pr.state == "done" && pulls_of(h, &lost_pr.run)? == 1,
         ),
         (
             "absent-pr-needs-human",
-            absent_pr == "needs_human" && pulls_of(h, &r4)? == 0,
+            absent.state == "needs_human"
+                && pulls_of(h, &absent.run)? == 1
+                && open_pulls_of(h, &absent.run)? == 0,
         ),
         (
             "failed-pr-lookup-needs-human",
-            failed_lookup == "needs_human" && lookup_quiet,
+            failed_lookup.state == "needs_human" && failed_lookup.quiet,
         ),
         (
             "restart-never-publishes",
-            writes_after == writes_before && writes_before >= writes_start,
+            recovery_quiet && writes_after == writes_before,
         ),
         (
             "interrupted-execution-never-resumes",
