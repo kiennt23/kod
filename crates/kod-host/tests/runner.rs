@@ -16,7 +16,7 @@ fn closed_spawn_gate_starts_nothing() {
 }
 #[test]
 fn nonzero_container_exit_cannot_collect() {
-    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+    use std::{fs, time::Duration};
     let dir = tempfile::tempdir().unwrap();
     let docker = dir.path().join("docker");
     fs::write(
@@ -24,7 +24,7 @@ fn nonzero_container_exit_cannot_collect() {
         "#!/bin/sh\ncase $1 in run) exit 7;; ps) exit 0;; *) exit 9;; esac\n",
     )
     .unwrap();
-    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&docker);
     kod_eval::connected::with_docker(&docker, || {
         let exit = kod_eval::connected::launch(
             &["run".into()],
@@ -40,12 +40,12 @@ fn nonzero_container_exit_cannot_collect() {
 }
 #[test]
 fn owned_stop_escalates_and_daemon_errors_are_not_absence() {
-    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+    use std::{fs, time::Duration};
     let dir = tempfile::tempdir().unwrap();
     let docker = dir.path().join("docker");
     let log = dir.path().join("argv");
     fs::write(&docker,format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase $1 in ps) echo container;; inspect) echo run-1;; kill) exit 0;; esac\n",log.display())).unwrap();
-    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&docker);
     kod_eval::connected::with_docker(&docker, || {
         kod_eval::connected::with_stop_clock(|| {
             assert!(
@@ -90,7 +90,6 @@ fn owned_stop_escalates_and_daemon_errors_are_not_absence() {
 fn cancel_waits_for_delayed_create_and_cli_exit() {
     use std::{
         fs,
-        os::unix::fs::PermissionsExt,
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
     };
@@ -114,7 +113,7 @@ esac
         ),
     )
     .unwrap();
-    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&docker);
     let calls = AtomicUsize::new(0);
     kod_eval::connected::with_docker(&docker, || {
         let result = kod_eval::connected::launch(
@@ -135,13 +134,12 @@ esac
 fn stuck_docker_cli_is_bounded_and_foreign_label_is_never_signaled() {
     use std::{
         fs,
-        os::unix::fs::PermissionsExt,
         time::{Duration, Instant},
     };
     let dir = tempfile::tempdir().unwrap();
     let docker = dir.path().join("docker");
     fs::write(&docker, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&docker);
     kod_eval::connected::with_docker(&docker, || {
         let start = Instant::now();
         assert!(
@@ -229,7 +227,7 @@ fn eval_stop_deadlines_equal_host_deadlines() {
 /// the workspace holds a collected result).
 fn drive(collect: &str, export: &str) -> (anyhow::Result<kod_dispatcher::RunState>, bool) {
     use kod_tool_gateway::forge::Workspace;
-    use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{fs, process::Command};
     let root = tempfile::tempdir().unwrap();
     let mirror = root.path().join("mirror");
     fs::create_dir(&mirror).unwrap();
@@ -269,7 +267,7 @@ esac
         ),
     )
     .unwrap();
-    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&docker);
     let spec = kod_eval::connected::ConnectedSpec {
         run: "run-1".into(),
         base: base.clone(),
@@ -339,7 +337,7 @@ fn any_failed_stage_leaves_no_collected_result() {
 }
 
 fn stop_with(script: &str) -> bool {
-    use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
+    use std::{fs, time::Duration};
     let dir = tempfile::tempdir().unwrap();
     let docker = dir.path().join("docker");
     let state = dir.path().join("gone");
@@ -348,7 +346,7 @@ fn stop_with(script: &str) -> bool {
         script.replace("GONE", &state.display().to_string()),
     )
     .unwrap();
-    fs::set_permissions(&docker, fs::Permissions::from_mode(0o755)).unwrap();
+    executable(&docker);
     kod_eval::connected::with_docker(&docker, || {
         kod_eval::connected::with_stop_clock(|| {
             kod_eval::connected::stop_owned(
@@ -378,4 +376,20 @@ fn failing_inspect_or_kill_on_a_listed_container_is_an_error() {
     assert!(!stop_with(
         "#!/bin/sh\ncase $1 in ps) echo container;; inspect) echo run-1;; kill) exit 1;; esac\n"
     ));
+}
+
+/// Makes the fake docker script executable as a fresh inode written by a child process, so no
+/// test thread's concurrent fork can still hold a write descriptor to the file being executed
+/// (which fails the exec with ETXTBSY, "Text file busy").
+fn executable(path: &std::path::Path) {
+    let staged = path.with_extension("staged");
+    let ok = std::process::Command::new("install")
+        .args(["-m", "755"])
+        .arg(path)
+        .arg(&staged)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "install failed");
+    std::fs::rename(&staged, path).unwrap();
 }
