@@ -25,6 +25,12 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Walk through creating or editing the configuration, then check it.
+    Init {
+        /// The configuration file to write. An existing file is edited: its values are the defaults.
+        #[arg(long)]
+        config: PathBuf,
+    },
     Serve {
         #[arg(long)]
         config: PathBuf,
@@ -96,6 +102,18 @@ fn main() -> Result<()> {
             kod_host::config::FsConfig::load(&config)?;
             println!("configuration valid");
             Ok(())
+        }
+        Command::Init { config } => {
+            let code =
+                match kod_host::init::run(&config, std::io::stdin().lock(), std::io::stdout()) {
+                    Ok(true) => 0,
+                    Ok(false) => 1,
+                    Err(e) => {
+                        eprintln!("\ninit stopped: {e:#}");
+                        2
+                    }
+                };
+            std::process::exit(code);
         }
         Command::Serve {
             config,
