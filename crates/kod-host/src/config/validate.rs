@@ -47,6 +47,14 @@ impl FsConfig {
         Ok(())
     }
     pub fn validate_local(&self) -> Result<()> {
+        self.validate_with(false)
+    }
+    /// As `validate_local`, except that a missing active approval manifest is allowed: the
+    /// state of a host before its first `snapshot activate`. `serve` still refuses it.
+    pub fn validate_before_first_snapshot(&self) -> Result<()> {
+        self.validate_with(true)
+    }
+    fn validate_with(&self, first_snapshot: bool) -> Result<()> {
         self.validate_paths()?;
         if let Some(acceptance) = &self.acceptance {
             acceptance.validate(self)?;
@@ -110,7 +118,11 @@ impl FsConfig {
             "backup identity and backup_key_file must agree"
         );
         kod_tracker::mapping::Mapping::parse("github.mapping", &text(&g.mapping)?)?;
-        crate::artifacts::Artifacts::new(p.approval_manifest.clone(), &policy)?;
+        if first_snapshot {
+            crate::artifacts::Artifacts::new_or_first(p.approval_manifest.clone(), &policy)?;
+        } else {
+            crate::artifacts::Artifacts::new(p.approval_manifest.clone(), &policy)?;
+        }
         for entry in std::fs::read_dir(&policy)? {
             let path = entry?.path();
             match path.extension().and_then(|s| s.to_str()) {

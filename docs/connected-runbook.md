@@ -69,17 +69,21 @@ operate it but cannot supply a missing approval merely by being backup.
 Retain the original sign-off reference, timestamp, revision and approved
 classification. A file being present is not evidence of approval.
 
+Stage the approved files with the sign-off reference. The command copies
+them into a new directory with mode 0600, carries over every active
+document you do not name, and writes the manifest with the hashes:
+
 ```sh
-umask 077
-install -d -m 700 "$SNAPSHOT_STAGE"
-install -m 600 "$APPROVAL_EXPORT/approved.txt" "$SNAPSHOT_STAGE/approved.txt"
-sha256sum "$SNAPSHOT_STAGE/approved.txt"
+kod-host snapshot stage --config "$CONNECTED_CONFIG" --out "$SNAPSHOT_STAGE" \
+  --doc design="$APPROVAL_EXPORT/design.md" \
+  --approval-ref "https://github.com/OWNER/REPO/issues/12#issuecomment-1"
 ```
 
-The owner writes the staged `manifest.json` from those facts, including
-every required requirements/design/threat-model/API input. This concrete
-test example describes bytes `approved design` followed by one newline;
-its identifiers and sign-off are fixtures, not deployment clearance.
+`--approved-by` defaults to the policy owner (`people.json`) and `--class` to
+the policy's only data class. Read the staged `manifest.json` before you
+activate it. Written by hand, it looks like this concrete test example,
+which describes bytes `approved design` followed by one newline; its
+identifiers and sign-off are fixtures, not deployment clearance.
 
 <!-- tested: approval-manifest -->
 ```json
@@ -104,15 +108,19 @@ Canonical workflow links such as `design` describe stages; `class` is
 the separate data classification enforced for model/document access.
 
 ```sh
-kod-host check --config "$CANDIDATE_CONFIG"
 kod-host snapshot activate --config "$CONNECTED_CONFIG" --manifest "$SNAPSHOT_STAGE/manifest.json"
 kod-host check --config "$CONNECTED_CONFIG"
 kod-host serve --config "$CONNECTED_CONFIG"
 ```
 
-Activation requires the dedicated gate App token described in the
+The first activation on a host has no active manifest to replace; `check`
+and `serve` refuse until it is done. When kod has open run pull requests,
+activation needs the dedicated gate App token described in the
 [gate runbook](gates-runbook.md), not a sandbox token or PAT fallback.
-It validates the staged snapshot, takes the shared gates and story-refresh
+With none open, nothing can depend on the old approvals and the gate App
+is not needed, so a pilot can start before the gate App exists.
+
+Activation validates the staged snapshot, takes the shared gates and story-refresh
 locks, reads open PR heads, invalidates their checks through the existing
 gate reporting path, and only then publishes the manifest. Source or
 invalidation failure leaves the previous manifest current. Never copy a

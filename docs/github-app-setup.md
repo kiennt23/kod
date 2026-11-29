@@ -172,7 +172,10 @@ Repository **Settings** > **Rules** > **Rulesets** > **New branch ruleset**:
 When stories live in the same repository, the tracker ids equal the product
 ones and `init` fills them in.
 
-## 6. The gate App (for head-bound checks)
+## 6. The gate App (for head-bound checks, can wait)
+
+A pilot can start without it: snapshot activation needs it only once kod has
+open pull requests, and nothing else on the host does.
 
 The seven PR checks are reported by a **second, separate App** so that the
 agent's App can never mark its own work as passing. It needs **Checks: Read

@@ -335,14 +335,17 @@ fn run_branches_name_their_story_and_anything_else_is_refused() {
 }
 
 #[test]
-fn the_cli_refuses_without_a_gates_config_or_token_and_publishes_nothing() {
+fn an_open_head_without_a_gates_config_or_token_refuses_and_publishes_nothing() {
     let w = world();
     let before = active_text(&w);
     stage(&w.root.join("staged"), "design-v4", "v4 text");
-    let err = records::activate_cli(&w.config, &w.root.join("staged/manifest.json"));
+    let err = records::activate_with(&w.config, &w.root.join("staged/manifest.json"), &|| {
+        Ok(open())
+    });
+    let err = format!("{:#}", err.unwrap_err());
     assert!(
-        format!("{:#}", err.as_ref().unwrap_err()).contains("reading gates configuration"),
-        "{err:?}"
+        err.contains("needs its checks invalidated") && err.contains("reading gates configuration"),
+        "{err}"
     );
     assert_eq!(active_text(&w), before);
     assert!(!w.root.join("active/design-v4.txt").exists());
@@ -375,4 +378,145 @@ fn a_rework_ticket_is_shown_once_as_rework_never_also_as_an_ordinary_ticket() {
         "T-1 is rework, so it is not also a ticket"
     );
     assert_eq!(s.rework.len(), 1);
+}
+
+#[test]
+fn with_no_open_head_the_gate_app_is_not_needed() {
+    let w = world();
+    stage(&w.root.join("staged"), "design-v4", "v4 text");
+    records::activate_with(&w.config, &w.root.join("staged/manifest.json"), &|| {
+        Ok(vec![])
+    })
+    .unwrap();
+    assert!(active_text(&w).contains("design-v4"));
+    assert_eq!(
+        std::fs::read_to_string(w.root.join("active/design-v4.txt")).unwrap(),
+        "v4 text"
+    );
+}
+
+#[test]
+fn the_first_snapshot_activates_with_no_active_manifest() {
+    let w = world();
+    w.config
+        .paths
+        .approval_manifest
+        .parent()
+        .map(std::fs::remove_dir_all);
+    let mut config = w.config.clone();
+    config.paths.approval_manifest = w.root.join("first/manifest.json");
+    stage(&w.root.join("staged"), "design-v1", "v1 text");
+    // The host itself still refuses to run with no active manifest.
+    assert!(
+        kod_host::artifacts::Artifacts::new(
+            config.paths.approval_manifest.clone(),
+            &config.paths.policy_dir
+        )
+        .is_err()
+    );
+    records::activate_with(&config, &w.root.join("staged/manifest.json"), &|| {
+        Ok(vec![])
+    })
+    .unwrap();
+    let dir = w.root.join("first");
+    assert_eq!(
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    kod_host::artifacts::Artifacts::new(
+        config.paths.approval_manifest.clone(),
+        &config.paths.policy_dir,
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("design-v1.txt")).unwrap(),
+        "v1 text"
+    );
+}
+
+fn approval(reference: &str) -> kod_host::snapshot::Approval {
+    kod_host::snapshot::Approval {
+        reference: reference.into(),
+        by: None,
+        class: None,
+        at: "2026-11-29T00:00:00Z".into(),
+    }
+}
+
+#[test]
+fn stage_writes_a_snapshot_that_activates_and_keeps_unchanged_documents() {
+    let w = world();
+    let src = w.root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("req.md"), "the requirements\n").unwrap();
+    std::fs::write(src.join("design.txt"), "v3 text").unwrap();
+    let docs: Vec<kod_host::snapshot::Doc> = ["requirements=SRC/req.md", "design=SRC/design.txt"]
+        .iter()
+        .map(|d| d.replace("SRC", src.to_str().unwrap()).parse().unwrap())
+        .collect();
+    let out = w.root.join("stage-1");
+    let manifest =
+        kod_host::snapshot::stage(&w.config, &out, &docs, &approval("issue #7")).unwrap();
+    let staged: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    let by_link = |link: &str| {
+        staged["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["link"] == link)
+            .unwrap()
+            .clone()
+    };
+    // Same bytes: the active revision and its recorded approval stay.
+    assert_eq!(by_link("design")["revision"], "design-v3");
+    assert_eq!(by_link("design")["approval_ref"], "SIGNOFF-1");
+    let req = by_link("requirements");
+    assert_eq!(req["approved_by"], "kiennt23");
+    assert_eq!(req["approval_ref"], "issue #7");
+    assert_eq!(req["class"], "placeholder");
+    let revision = req["revision"].as_str().unwrap();
+    assert!(revision.starts_with("requirements-") && req["path"] == format!("{revision}.md"));
+    for f in [&out, &manifest] {
+        let mode = std::fs::metadata(f).unwrap().permissions().mode() & 0o777;
+        assert!(mode == 0o700 || mode == 0o600, "{f:?} {mode:o}");
+    }
+    records::activate_with(&w.config, &manifest, &|| Ok(vec![])).unwrap();
+    assert!(active_text(&w).contains(revision));
+    // The output directory must be new.
+    let err = kod_host::snapshot::stage(&w.config, &out, &docs, &approval("issue #7"));
+    assert!(format!("{:#}", err.unwrap_err()).contains("already has files"));
+}
+
+#[test]
+fn stage_refuses_a_missing_sign_off_or_an_unknown_approver() {
+    let w = world();
+    let file = w.root.join("d.md");
+    std::fs::write(&file, "doc").unwrap();
+    let docs = vec![format!("design={}", file.display()).parse().unwrap()];
+    let err = kod_host::snapshot::stage(&w.config, &w.root.join("a"), &docs, &approval(" "));
+    assert!(format!("{:#}", err.unwrap_err()).contains("--approval-ref"));
+    let mut other = approval("ref");
+    other.by = Some("someone-else".into());
+    let err = kod_host::snapshot::stage(&w.config, &w.root.join("b"), &docs, &other);
+    assert!(format!("{:#}", err.unwrap_err()).contains("not an approver"));
+    assert!("Design=x".parse::<kod_host::snapshot::Doc>().is_err());
+    assert!("design".parse::<kod_host::snapshot::Doc>().is_err());
+}
+
+#[test]
+fn the_first_snapshot_can_be_staged_and_activated() {
+    let w = world();
+    let mut config = w.config.clone();
+    config.paths.approval_manifest = w.root.join("first/manifest.json");
+    let file = w.root.join("design.md");
+    std::fs::write(&file, "first design\n").unwrap();
+    let docs = vec![format!("design={}", file.display()).parse().unwrap()];
+    let manifest =
+        kod_host::snapshot::stage(&config, &w.root.join("stage"), &docs, &approval("ref")).unwrap();
+    records::activate_with(&config, &manifest, &|| Ok(vec![])).unwrap();
+    kod_host::artifacts::Artifacts::new(
+        config.paths.approval_manifest.clone(),
+        &config.paths.policy_dir,
+    )
+    .unwrap();
 }

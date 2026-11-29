@@ -37,6 +37,35 @@ pub struct Artifacts {
 
 impl Artifacts {
     pub fn new(manifest: PathBuf, policy: &Path) -> Result<Self> {
+        let this = Self::unchecked(manifest, policy)?;
+        this.current_manifest()?;
+        Ok(this)
+    }
+
+    /// As `new`, but a missing active manifest is the host's first snapshot: nothing is active
+    /// yet, so there is no history to check a candidate against. Any other read error refuses.
+    pub fn new_or_first(manifest: PathBuf, policy: &Path) -> Result<Self> {
+        let this = Self::unchecked(manifest, policy)?;
+        match std::fs::symlink_metadata(&this.manifest) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => {
+                this.current_manifest()?;
+            }
+        }
+        Ok(this)
+    }
+
+    /// The owner and backup logins that may approve a document.
+    pub fn approvers(&self) -> &BTreeSet<String> {
+        &self.approvers
+    }
+
+    /// The data classes the policy routes.
+    pub fn classes(&self) -> &BTreeSet<String> {
+        &self.classes
+    }
+
+    fn unchecked(manifest: PathBuf, policy: &Path) -> Result<Self> {
         let people: serde_json::Value =
             crate::config::strict_json(&crate::config::read_local(&policy.join("people.json"))?)?;
         let routing: serde_json::Value =
@@ -52,14 +81,12 @@ impl Artifacts {
             .keys()
             .cloned()
             .collect();
-        let this = Self {
+        Ok(Self {
             manifest,
             approvers,
             classes,
             history: Mutex::default(),
-        };
-        this.current_manifest()?;
-        Ok(this)
+        })
     }
 
     pub fn validate(&self, path: &Path) -> Result<Manifest> {

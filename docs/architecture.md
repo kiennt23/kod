@@ -178,7 +178,7 @@ flowchart TB
     svc["<b>service, refresh</b><br/>[Rust]<br/>Startup, shutdown, status refresh"]
     cred["<b>tracker_credentials</b><br/>[Rust]<br/>Renewable GitHub App token"]
     prod["<b>production</b><br/>[Rust]<br/>Admission and execution adapters"]
-    mainbin["<b>main</b><br/>[Rust]<br/>CLI: serve, snapshot activate"]
+    mainbin["<b>main</b><br/>[Rust]<br/>CLI: serve, snapshot stage/activate"]
   end
   trk["<b>Tracker</b><br/>[kod-tracker]<br/>GitHub issues adapter"]
   stat["<b>Status</b><br/>[kod-status]<br/>Story status records"]

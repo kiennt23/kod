@@ -8,8 +8,9 @@
 | --- | --- |
 | `kod-host init --config <file>` | Sets up the host: a few questions, working defaults for the rest, then a check. `--advanced` shows every value. See below. |
 | `kod-host repo add --config <file>` | Connects the GitHub repository. It can create the GitHub App for you; its ids are looked up with the App key. |
-| `kod-host check --config <file>` | Loads and validates the configuration. Prints `configuration valid` or stops with the reason. Touches no network. |
+| `kod-host check --config <file>` | Loads and validates the configuration. Prints `configuration valid` and the limits in effect (trigger, model, per-run requests, tokens and cost, sandbox size), or stops with the reason and the next step. Touches no network. |
 | `kod-host serve --config <file>` | Runs the host until SIGINT or SIGTERM. |
+| `kod-host snapshot stage --config <file> --out <new dir> --doc design=<file> --approval-ref <ref>` | Stages approved documents and writes their manifest, see below. |
 | `kod-host snapshot activate --config <file> --manifest <candidate>` | Replaces the approved-document manifest, see below. |
 
 ## Config
@@ -82,9 +83,11 @@ Pick one: a polling host does not serve `/webhook`, so the same event can never 
 
 **SIGTERM / SIGINT**: admission closes, listeners and the worker are signalled together, the worker is joined (5 s, then aborted), runs are quiesced, revoked and stopped, listeners are awaited after cleanup, then the tracker credential is revoked. A stuck blocking task cannot hold the revoke. A failed revoke or stop is kept as a follow-up and retried at next start. A SIGTERM during publish leaves the exact-PR recovery to the next start.
 
-## Snapshot activate
+## Snapshot stage and activate
 
-`kod-host snapshot activate --manifest <candidate>` validates the candidate manifest, reads open PR heads from the product repository with a live call, invalidates their checks through the gates report path, then replaces `approval_manifest`. It needs `KOD_GITHUB_TOKEN` (a dedicated installation token, as for `kod-gates run`) and the gates config. Any source or invalidation error refuses with "nothing was published"; the old manifest stays. Activation and the refresh share the global gates lock.
+`kod-host snapshot stage --out <new dir> --doc LINK=FILE [--doc ...] --approval-ref <ref>` writes a staged snapshot: each named file copied in (mode 0600) under a revision made from its link and content hash, every active document not named carried over unchanged, and `manifest.json` with the hashes filled in. A file whose bytes are already active keeps its revision and its original approval. `--approval-ref` is where the sign-off is recorded (an issue, PR or review link); the tool records it but cannot check it, so a file being staged is still not evidence of approval. `--approved-by` defaults to the policy owner in `people.json` and must be its owner or backup; `--class` defaults to the policy's only data class. The staged manifest is validated before the command returns.
+
+`kod-host snapshot activate --manifest <candidate>` validates the candidate manifest, reads open PR heads from the product repository with a live call, invalidates their checks through the gates report path, then replaces `approval_manifest`. When there is no active manifest yet, the candidate is the host's first snapshot; `check` and `serve` refuse until one is active. The gate App is needed only when there are open run pull requests to invalidate: then it needs `KOD_GITHUB_TOKEN` (a dedicated installation token, as for `kod-gates run`) and the gates config, and refuses without them. With no open run PR (a pilot before its first PR) no check can depend on the old approvals, so neither is read. Any source or invalidation error refuses with "nothing was published"; the old manifest stays. Activation and the refresh share the global gates lock.
 
 ## Tracker credentials
 
