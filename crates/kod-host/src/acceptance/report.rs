@@ -180,6 +180,7 @@ impl Report {
         ensure!(
             self.blocked.iter().all(|code| [
                 "authorization",
+                "acceptance_section_missing",
                 "deployment_prerequisites",
                 "live_driver_and_gate_prerequisites",
                 "connected_test_support_disabled",

@@ -36,7 +36,7 @@ Startup order is fixed and the first failure stops the host:
 5. **Bind** both listeners.
 6. Start the dispatch worker, then flip **ready**.
 
-Admission opens last. While not ready, the dispatcher keeps new labels pending and starts nothing, but cancels and cleanup still run. Ready reopens after a transient error only when nothing forbids it: no cleanup pending and no shutdown begun.
+Admission opens last. While not ready, the dispatcher keeps new labels pending and starts nothing, but cancels and cleanup still run. Ready reopens after a transient error only when nothing forbids it: no cleanup pending and no shutdown begun. A failed credential revocation is retried only by the dispatch worker, on its 250 ms tick, with backoff between attempts (1 s, doubling to at most 30 s); health probes and the admission guard only read whether cleanup is pending.
 
 Two listeners:
 
@@ -78,7 +78,7 @@ These are deliberate. They show up as a missing or stale status comment, not as 
 | --- | --- |
 | `serve` exits at once, "lock" error | Another host owns the directory, or the lock path is public or a symlink. Stop the other host. |
 | Exits after "safety cleanup incomplete" | A durable run could not be stopped or revoked. Fix Docker or the gateway and start again; it retries from durable identities. |
-| Never becomes ready | Cleanup still pending. Check the host log and `docker ps` for run containers. |
+| Never becomes ready | Cleanup still pending. Check the host log and `docker ps` for run containers. A failed revocation is retried at most every 30 s once the forge or model upstream is back. |
 | Labels stay pending | Not ready, or WIP full. See [dispatcher runbook](dispatcher-runbook.md). |
 | Kill switch during an outage | Still works: it bypasses policy and audit. |
 | Status comment stale | Check for `status_refresh_blocked` in the audit log, then the limits above. |

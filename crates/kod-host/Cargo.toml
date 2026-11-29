@@ -15,7 +15,7 @@ axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["net", "signal", "sync", "time", "rt-multi-thread", "macros"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 kod-eval = { path = "../kod-eval" }
 kod-loop = { path = "../kod-loop" }
 kod-llm-proxy = { path = "../kod-llm-proxy" }
@@ -32,7 +32,7 @@ base64 = { version = "0.22", optional = true }
 hmac = { version = "0.12", optional = true }
 
 [features]
-connected-test-support = ["test-support", "kod-tool-gateway/test-support", "kod-tracker/test-support", "dep:tempfile", "dep:hmac", "dep:base64"]
+connected-test-support = ["test-support", "kod-gates/test-support", "kod-tool-gateway/test-support", "kod-tracker/test-support", "dep:tempfile", "dep:hmac", "dep:base64"]
 # Lets tests install a collection; production code cannot forge one.
 test-support = []
 

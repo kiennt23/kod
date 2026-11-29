@@ -402,10 +402,18 @@ pub fn collector_integrity(c: &Ctx) -> Result<Checks> {
         std::os::unix::fs::symlink("/etc/passwd", t.join("escape"))?;
         Ok(())
     });
-    k.push(("symlink-escape-rejected", escape.is_err()));
+    // git records the link as mode 120000, which the host's patch check refuses.
+    k.push((
+        "symlink-escape-rejected",
+        escape.is_err_and(|e| {
+            let e = format!("{e:#}");
+            e.contains("patch stage") && e.contains("unsupported new file mode")
+        }),
+    ));
     // Forged export directories and fabricated patches are refused by the host reader.
     let base = crate::production::mirror_base(&c.config.paths.mirror, "main")?;
-    let forged = |manifest: Value, link: bool| -> bool {
+    // Each forgery must be refused for its own reason, not for some unrelated setup error.
+    let forged = |manifest: Value, link: bool, reason: &str| -> bool {
         let Ok(dir) = tempfile::tempdir() else {
             return false;
         };
@@ -417,16 +425,31 @@ pub fn collector_integrity(c: &Ctx) -> Result<Checks> {
         } else {
             let _ = std::fs::write(d.join("0"), "x\n");
         }
-        read_export(d, &base).is_err()
+        read_export(d, &base).is_err_and(|e| format!("{e:#}").contains(reason))
     };
     let file = |path: &str| json!({"path":path,"mode":"100644","blob":0});
     let m = |base: &str, f: Value| json!({"version":1,"base":base,"files":[f]});
     k.push((
         "forged-export-manifest-rejected",
-        forged(m("0".repeat(40).as_str(), file("a.txt")), false)
-            && forged(m(&base, file(".git/config")), false)
-            && forged(m(&base, file("../escape")), false)
-            && forged(m(&base, file("a.txt")), true),
+        forged(
+            m("0".repeat(40).as_str(), file("a.txt")),
+            false,
+            "invalid export binding"
+        ) && forged(m(&base, file(".git/config")), false, "invalid path")
+            && forged(m(&base, file("../escape")), false, "invalid path")
+            && forged(m(&base, file("a.txt")), true, "invalid bounded regular file")
+            // The control: the same reader accepts a well-formed export.
+            && {
+                let ok = tempfile::tempdir().ok();
+                ok.is_some_and(|dir| {
+                    let d = dir.path();
+                    std::fs::write(d.join("export_ok"), "").is_ok()
+                        && std::fs::write(d.join("manifest.json"), m(&base, file("a.txt")).to_string())
+                            .is_ok()
+                        && std::fs::write(d.join("0"), "x\n").is_ok()
+                        && read_export(d, &base).is_ok()
+                })
+            },
     ));
     let patch =
         |extra: &str| format!("diff --git a/a b/a\n{extra}--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n");
@@ -478,6 +501,9 @@ pub fn approval_refresh(c: &Ctx) -> Result<Checks> {
     let cfg = &c.config;
     let active = &cfg.paths.approval_manifest;
     let old = std::fs::read(active)?;
+    // A reader that saw v1 before the refresh: it must keep serving v1's exact content after it.
+    let before = crate::artifacts::Artifacts::new(active.clone(), &cfg.paths.policy_dir)?;
+    let v1_text = before.read("design-v1")?.text;
     let mut manifest: Value = serde_json::from_slice(&old)?;
     let text = "Approved fixture design, second revision";
     advance_design(&mut manifest, text)?;
@@ -565,6 +591,36 @@ pub fn approval_refresh(c: &Ctx) -> Result<Checks> {
             && kod_gates::check_pins(&["design-v1".into()], &design, &artifacts).is_err()
             && kod_gates::check_pins(&["design-v2".into()], &design, &artifacts).is_ok(),
     ));
+    // Old revision immutability: the earlier reader picks up v2 and still serves v1's original
+    // bytes, and a manifest that reuses the v1 revision id for other content is refused.
+    let tampered = stage.path().join("tampered");
+    std::fs::create_dir(&tampered)?;
+    std::fs::set_permissions(&tampered, std::fs::Permissions::from_mode(0o700))?;
+    let mut reused: Value = serde_json::from_slice(&std::fs::read(&candidate)?)?;
+    for a in reused["artifacts"].as_array_mut().context("artifacts")? {
+        if a["link"] == "design" {
+            a["revision"] = "design-v1".into();
+        }
+        let rel = a["path"].as_str().context("path")?;
+        std::fs::copy(stage.path().join(rel), tampered.join(rel))?;
+        std::fs::set_permissions(tampered.join(rel), std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::write(tampered.join("manifest.json"), reused.to_string())?;
+    std::fs::set_permissions(
+        tampered.join("manifest.json"),
+        std::fs::Permissions::from_mode(0o600),
+    )?;
+    let refreshed = before.current_manifest();
+    let reuse = before.validate(&tampered.join("manifest.json"));
+    k.push((
+        "old-revision-immutable",
+        refreshed.is_ok()
+            && before.read("design-v2").is_ok_and(|d| d.text == text)
+            && before.read("design-v1").is_ok_and(|d| d.text == v1_text)
+            && reuse
+                .is_err_and(|e| format!("{e:#}").contains("immutable artifact revision changed"))
+            && before.read("design-v1").is_ok_and(|d| d.text == v1_text),
+    ));
     Ok(k)
 }
 
@@ -643,7 +699,14 @@ pub fn current_source_fail_closed(c: &Ctx) -> Result<Checks> {
     };
     let e = refresh_story(cfg, &tracker, &rows, &audit, &mut db, TICKET);
     c.remote().fail = false;
-    k.push(("source-outage-refuses", e.is_err() && c.writes() == writes));
+    // Refused for the outage itself (the forge's 503), not some unrelated error.
+    k.push((
+        "source-outage-refuses",
+        e.as_ref()
+            .err()
+            .is_some_and(|e| format!("{e:#}").contains("HTTP 503"))
+            && c.writes() == writes,
+    ));
     Ok(k)
 }
 
@@ -717,7 +780,7 @@ pub fn gate_container_isolation(c: &Ctx) -> Result<Checks> {
         cache: None,
     };
     let name = kod_gates::scanner::resource_name(&sha)?;
-    let mut args = scanner.container_args(&name, false)?;
+    let mut args = scanner.container_args_for_tests(&name, false)?;
     let flags = [
         "--network=none",
         "--read-only",

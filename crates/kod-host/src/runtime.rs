@@ -53,6 +53,8 @@ pub struct Runtime {
     cleanup_debt: AtomicBool,
     /// False from the first `revoke_all` until a global revocation joined Ok.
     global_confirmed: AtomicBool,
+    /// When a failed global revocation may next be retried, and the delay after that.
+    global_retry: Mutex<Backoff>,
     /// Test hook run at named points between registration and spawn.
     #[cfg(feature = "test-support")]
     barrier: Mutex<Option<BarrierHook>>,
@@ -136,6 +138,7 @@ impl Runtime {
             global_cleanup: Mutex::default(),
             cleanup_debt: AtomicBool::new(false),
             global_confirmed: AtomicBool::new(true),
+            global_retry: Mutex::new(Backoff::default()),
             #[cfg(feature = "test-support")]
             barrier: Mutex::default(),
         })
@@ -199,16 +202,46 @@ impl Runtime {
             hook(_point);
         }
     }
-    /// Whether credential revocation or a container stop is unconfirmed. A global revoke that
-    /// failed (say, during a forge outage) is retried here on each call, because a lifted kill
-    /// abandons its follow-up and admission stays closed until the debt is confirmed paid.
+    /// Whether credential revocation or a container stop is unconfirmed. A pure read: health
+    /// probes and the admission guard call it often, so it never starts any cleanup itself.
     pub fn cleanup_pending(&self) -> bool {
-        if self.cleanup_debt.load(Ordering::Acquire)
-            && !self.global_confirmed.load(Ordering::Acquire)
-        {
-            let _ = self.revoke_all();
-        }
         self.cleanup_debt.load(Ordering::Acquire)
+    }
+    /// Retries a failed global revocation, with backoff. A lifted kill abandons its follow-up,
+    /// so the dispatch worker calls this on each tick and admission stays closed until the debt
+    /// is confirmed paid. An attempt already in flight is always polled (cheap, and the only way
+    /// to learn it finished); a new attempt starts only once the backoff since the last failure
+    /// has passed.
+    pub fn retry_cleanup(&self) {
+        self.retry_cleanup_with(|| self.revoke_all());
+    }
+    #[cfg(feature = "test-support")]
+    pub fn retry_cleanup_using(&self, remote: impl Fn() -> Result<()> + Send + Sync + 'static) {
+        let remote = Arc::new(remote);
+        self.retry_cleanup_with(|| {
+            let r = remote.clone();
+            self.revoke_all_with(move || r())
+        });
+    }
+    fn retry_cleanup_with(&self, attempt: impl FnOnce() -> Result<()>) {
+        if !self.cleanup_debt.load(Ordering::Acquire)
+            || self.global_confirmed.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let in_flight = self
+            .global_cleanup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        let due = self
+            .global_retry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .due(Instant::now());
+        if in_flight || due {
+            let _ = attempt();
+        }
     }
     pub fn quiesce(&self) -> Result<()> {
         self.adapters.gate.close();
@@ -341,5 +374,47 @@ mod bridge_tests {
         release.send(()).unwrap();
         let worker = cell.lock().unwrap().take().unwrap();
         worker.join().unwrap().unwrap();
+    }
+}
+
+/// Delay before re-spawning a failed global revocation: 1s, doubling, at most 30s.
+#[derive(Debug, Default)]
+pub(crate) struct Backoff {
+    next: Option<Instant>,
+    delay: Duration,
+}
+impl Backoff {
+    const FIRST: Duration = Duration::from_secs(1);
+    const MAX: Duration = Duration::from_secs(30);
+    pub(crate) fn due(&self, now: Instant) -> bool {
+        self.next.is_none_or(|n| now >= n)
+    }
+    pub(crate) fn failed(&mut self, now: Instant) {
+        self.delay = if self.delay.is_zero() {
+            Self::FIRST
+        } else {
+            (self.delay * 2).min(Self::MAX)
+        };
+        self.next = Some(now + self.delay);
+    }
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::*;
+
+    #[test]
+    fn doubles_from_one_second_and_caps_at_thirty() {
+        let t0 = Instant::now();
+        let mut b = Backoff::default();
+        assert!(b.due(t0));
+        let mut delays = vec![];
+        for _ in 0..7 {
+            b.failed(t0);
+            delays.push(b.delay.as_secs());
+        }
+        assert_eq!(delays, [1, 2, 4, 8, 16, 30, 30]);
+        assert!(!b.due(t0 + Duration::from_secs(29)));
+        assert!(b.due(t0 + Duration::from_secs(30)));
     }
 }

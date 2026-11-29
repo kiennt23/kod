@@ -174,6 +174,9 @@ pub async fn worker_loop(
                 let w = work.clone();
                 let allow = admission.ready.load(Ordering::Acquire);
                 let result = tokio::task::spawn_blocking(move || w(allow)).await;
+                // Checked (and, in the host, retried) on every tick, even when the tick failed,
+                // so a failed revocation is retried while the dispatcher itself is erroring.
+                let pending = cleanup_pending();
                 let error = match result {
                     Ok(Ok(_)) => None,
                     Ok(Err(error)) => Some(format!("{error:#}")),
@@ -184,7 +187,7 @@ pub async fn worker_loop(
                         admission.ready.store(false, Ordering::Release);
                         eprintln!("maintenance retry: {}", kod_tool_gateway::scrub(&error));
                     }
-                    None => admission.reopen(cleanup_pending()),
+                    None => admission.reopen(pending),
                 }
             }
         }
@@ -568,7 +571,13 @@ impl Service {
         ];
         let pending = {
             let rt = Arc::downgrade(&runtime);
-            Arc::new(move || rt.upgrade().is_none_or(|r| r.cleanup_pending()))
+            // The worker is the only caller that retries cleanup; probes only read the debt.
+            Arc::new(move || {
+                rt.upgrade().is_none_or(|r| {
+                    r.retry_cleanup();
+                    r.cleanup_pending()
+                })
+            })
         };
         let worker = tokio::spawn(dispatch_worker(
             dispatcher.clone(),

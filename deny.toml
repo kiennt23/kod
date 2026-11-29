@@ -1,6 +1,11 @@
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # chrono is unmaintained but has no known vulnerability; we only format and parse RFC 3339
+    # timestamps with it. Replacing it (jiff or time) is tracked as follow-up work.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no vulnerability; replacement tracked" },
+]
 
 [licenses]
 version = 2

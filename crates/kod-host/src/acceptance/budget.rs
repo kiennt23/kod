@@ -29,7 +29,12 @@ impl SuiteBudget {
         })
     }
     pub fn reserve(&self, amount: Spend) -> Result<()> {
-        ensure!(amount.requests > 0, "invalid reservation");
+        // Every forwarded request reserves its maximum output and a priced cost; a zero in any
+        // dimension would let a request through without charging the suite for it.
+        ensure!(
+            amount.requests > 0 && amount.tokens > 0 && amount.cost_micro_usd > 0,
+            "invalid reservation"
+        );
         let mut used = self
             .used
             .lock()
