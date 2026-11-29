@@ -176,6 +176,8 @@ pub struct Options {
     pub api: String,
     /// GitHub's web root, where the App-manifest form is posted.
     pub web: String,
+    /// The GitHub CLI, run with the person's own login to create the guard ruleset.
+    pub gh: PathBuf,
     /// Whether input is a terminal, so pasted keys can be read without echo.
     pub terminal: bool,
 }
@@ -185,6 +187,7 @@ impl Options {
             mode,
             api: GITHUB_API.into(),
             web: GITHUB_WEB.into(),
+            gh: "gh".into(),
             terminal: false,
         }
     }
@@ -1017,6 +1020,13 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         );
         let default = number(d, "/github/product/guard_ruleset_id")
             .or((rulesets.len() == 1).then(|| rulesets[0].0.to_string()));
+        // The lookup listed the rulesets and there are none: offer to make the guard.
+        if default.is_none()
+            && found.rulesets.as_ref().is_some_and(Vec::is_empty)
+            && let Some(id) = self.create_guard(repo)?
+        {
+            return Ok(id);
+        }
         if default.is_none() {
             let quiet = std::mem::replace(&mut self.quiet, false);
             let id = self.ask_later(
@@ -1029,6 +1039,81 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             return Ok(id.unwrap_or(0));
         }
         self.ask("Guard ruleset id", &help, default, Box::new(positive))
+    }
+
+    /// Creates the guard ruleset with the person's own `gh` login, after a yes. The App never
+    /// gets the administration permission this needs. Returns the new id, or `None` after
+    /// printing the command to run by hand.
+    fn create_guard(&mut self, repo: &str) -> Result<Option<u64>> {
+        let body = serde_json::to_string_pretty(&guard_ruleset())?;
+        let by_hand = format!(
+            "  gh api -X POST repos/{repo}/rulesets --input - --jq .id <<'EOF'\n{body}\nEOF"
+        );
+        self.say(format!(
+            "\n{repo} has no branch ruleset yet. kod needs one that protects every branch except agent/*,\nand refuses to run without it. Note: on a personal repository nobody, you included, can then\npush to other branches directly; change them through pull requests or by editing the ruleset."
+        ))?;
+        if !self.ask_yes(
+            &format!("Create it now with the GitHub CLI (gh), signed in as you? This changes {repo}'s settings."),
+            true,
+        )? {
+            self.say(format!("To create it later, run:\n{by_hand}\nthen run `kod-host repo add` again."))?;
+            return Ok(None);
+        }
+        let run = (|| -> Result<std::process::Output> {
+            let mut child = std::process::Command::new(&self.options.gh)
+                .args([
+                    "api",
+                    "-X",
+                    "POST",
+                    &format!("repos/{repo}/rulesets"),
+                    "--input",
+                    "-",
+                    "--jq",
+                    ".id",
+                ])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()?;
+            child
+                .stdin
+                .take()
+                .context("gh has no input")?
+                .write_all(body.as_bytes())?;
+            Ok(child.wait_with_output()?)
+        })();
+        let id = match &run {
+            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .filter(|id| *id > 0),
+            _ => None,
+        };
+        match id {
+            Some(id) => {
+                self.say(format!("Created the guard ruleset (id {id}) on {repo}."))?;
+                Ok(Some(id))
+            }
+            None => {
+                let why = match &run {
+                    Err(_) => {
+                        "gh could not be started (install it and run `gh auth login`)".to_string()
+                    }
+                    Ok(out) => String::from_utf8_lossy(&out.stderr)
+                        .lines()
+                        .next()
+                        .unwrap_or("gh failed")
+                        .chars()
+                        .take(200)
+                        .collect(),
+                };
+                self.say(format!(
+                    "  ! The ruleset was not created: {why}\nRun this yourself (it needs admin rights on {repo}):\n{by_hand}"
+                ))?;
+                Ok(None)
+            }
+        }
     }
 
     fn model(&mut self, d: &Value, c: &mut Value, plan: &mut Plan) -> Result<()> {
@@ -2046,6 +2131,21 @@ fn size(s: &str) -> std::result::Result<u64, String> {
 fn euid() -> u32 {
     // SAFETY: geteuid has no arguments, pointers, or caller preconditions.
     unsafe { libc::geteuid() }
+}
+/// The guard ruleset exactly as the tool gateway checks it before minting a token
+/// (`kod-tool-gateway/src/github/protection.rs`).
+pub fn guard_ruleset() -> Value {
+    json!({
+        "name": "kod guard",
+        "target": "branch",
+        "enforcement": "active",
+        "bypass_actors": [],
+        "conditions": {"ref_name": {
+            "include": ["~ALL"],
+            "exclude": ["refs/heads/agent/*", "refs/heads/agent/**/*"]
+        }},
+        "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}]
+    })
 }
 fn random_hex() -> Result<String> {
     let mut bytes = [0u8; 32];

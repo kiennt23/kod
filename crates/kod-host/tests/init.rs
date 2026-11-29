@@ -102,6 +102,9 @@ fn github_with(pem: String) -> (String, Arc<Mutex<Vec<String>>>) {
                            {"id": 34, "name": "tags", "target": "tag", "enforcement": "active"}]),
                 ),
                 "GET /users/kod-test%5Bbot%5D" => (200, json!({"id": 44})),
+                "GET /repos/acme/bare/installation" => (200, json!({"id": 22})),
+                "GET /repos/acme/bare" => (200, json!({"id": 12, "default_branch": "main"})),
+                "GET /repos/acme/bare/rulesets" => (200, json!([])),
                 "DELETE /installation/token" => (204, Value::Null),
                 "POST /app-manifests/fixturecode/conversions" if !pem.is_empty() => (
                     201,
@@ -501,4 +504,110 @@ fn the_local_page_posts_the_manifest_and_catches_only_its_own_redirect() {
     assert_eq!(page.code(), None);
     assert!(get(&format!("callback?code=real1&state={}", page.state)).contains("created"));
     assert_eq!(page.code(), Some("real1".into()));
+}
+
+/// A stand-in `gh` that saves its arguments and input, then prints `reply` (or fails).
+fn fake_gh(dir: &Path, reply: Option<&str>) -> PathBuf {
+    let gh = dir.join("gh");
+    let script = match reply {
+        Some(id) => format!(
+            "#!/bin/sh\necho \"$@\" > '{0}/gh.args'\ncat > '{0}/gh.input'\necho {id}\n",
+            dir.display()
+        ),
+        None => "#!/bin/sh\ncat >/dev/null\necho 'HTTP 403: Resource not accessible' >&2\nexit 1\n"
+            .into(),
+    };
+    fs::write(&gh, script).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    gh
+}
+
+fn repo_add_with_gh(
+    target: &Path,
+    api: &str,
+    gh: &Path,
+    answers: &[&str],
+) -> (anyhow::Result<bool>, String) {
+    drive(target, answers, |t, i, o| {
+        let options = Options {
+            gh: gh.to_path_buf(),
+            ..options(Mode::Quick, api)
+        };
+        kod_host::init::repo_add(t, i, o, options)
+    })
+}
+
+#[test]
+fn a_missing_guard_ruleset_is_created_with_the_persons_gh_login() {
+    let (dir, base) = host();
+    let target = base.join("connected.json");
+    quick_setup(&target);
+    let (api, _) = github();
+    let pem = base.parent().unwrap().join("downloads/app.pem");
+    let gh = fake_gh(dir.path(), Some("77"));
+    let (result, out) = repo_add_with_gh(
+        &target,
+        &api,
+        &gh,
+        &[
+            "acme/bare",
+            "n",
+            "5",
+            pem.to_str().unwrap(),
+            "",
+            "",
+            "kiennt23",
+            "",
+        ],
+    );
+    assert!(result.unwrap(), "{out}");
+    assert!(out.contains("Created the guard ruleset (id 77)"), "{out}");
+    assert_eq!(config(&target)["github"]["product"]["guard_ruleset_id"], 77);
+    assert_eq!(
+        fs::read_to_string(dir.path().join("gh.args"))
+            .unwrap()
+            .trim(),
+        "api -X POST repos/acme/bare/rulesets --input - --jq .id"
+    );
+    let sent: Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("gh.input")).unwrap()).unwrap();
+    assert_eq!(sent, kod_host::init::guard_ruleset());
+    assert_eq!(
+        sent["conditions"]["ref_name"]["exclude"],
+        json!(["refs/heads/agent/*", "refs/heads/agent/**/*"])
+    );
+    assert_eq!(sent["bypass_actors"], json!([]));
+}
+
+#[test]
+fn a_failed_gh_prints_the_command_and_leaves_the_ruleset_for_later() {
+    let (dir, base) = host();
+    let target = base.join("connected.json");
+    quick_setup(&target);
+    let (api, _) = github();
+    let pem = base.parent().unwrap().join("downloads/app.pem");
+    let gh = fake_gh(dir.path(), None);
+    // gh fails, so the id is asked; Enter leaves it for later.
+    let (result, out) = repo_add_with_gh(
+        &target,
+        &api,
+        &gh,
+        &[
+            "acme/bare",
+            "n",
+            "5",
+            pem.to_str().unwrap(),
+            "",
+            "",
+            "",
+            "kiennt23",
+            "",
+        ],
+    );
+    assert!(out.contains("HTTP 403: Resource not accessible"), "{out}");
+    assert!(
+        out.contains("gh api -X POST repos/acme/bare/rulesets --input - --jq .id <<'EOF'"),
+        "{out}"
+    );
+    assert!(!result.unwrap(), "no guard yet, so not valid yet:\n{out}");
 }
