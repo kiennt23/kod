@@ -21,7 +21,7 @@ compiler and git; see "Prerequisites" in the [README](../README.md#prerequisites
 Build normal deployment binaries without test features:
 
 ```sh
-cargo build --release -p kod-host --locked
+cargo build --release -p kod-host --locked   # binary: target/release/kod-host
 ```
 
 The owner supplies absolute, symlink-free paths, owner-only secrets and
