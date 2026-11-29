@@ -11,7 +11,34 @@ Use a **disposable repository** (for example `kiennt23/kod-sandbox`), never
 acceptance creates and closes them. Create the repository first, with at
 least one commit on `main`.
 
-## 0. A public webhook URL with ngrok
+## Quick path: let `kod-host repo add` create the App
+
+```sh
+kod-host repo add --config /srv/kod/connected.json
+```
+
+Give the repository, then answer **yes** to "Create kod's GitHub App now?".
+The wizard opens a page on `127.0.0.1` that sends GitHub an App manifest
+(GitHub's [manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest)):
+the permissions below, no events and no webhook. On GitHub, check the name and
+click **Create GitHub App**. GitHub sends you back to the local page, and the
+wizard saves the App's private key (mode 0600) and its App ID. Then it shows the
+install link: choose **Only select repositories**, pick the repository, and
+click **Install**. The wizard then looks up the installation, repository and
+bot ids itself. Do step 4 (the guard ruleset) before `serve`.
+
+On a remote host the page is on the host's `127.0.0.1`. Forward the port it
+prints (`ssh -L PORT:127.0.0.1:PORT host`) and open it on your own machine. If
+the page GitHub sends you back to does not load, paste the address your browser
+ended on into the wizard.
+
+The steps below do the same by hand.
+
+## 0. Only for `trigger: "webhook"`: a public webhook URL with ngrok
+
+Skip this step with the default `github.trigger: "poll"`. The host then reads
+events itself and needs no public address
+([kod-host runbook](kod-host-runbook.md#trigger-poll-or-webhook)).
 
 GitHub must reach one route on the host, `/webhook` on `networking.ingress_listen`
 (`127.0.0.1:3000` in the example config). Nothing else needs to be public: the
@@ -56,9 +83,9 @@ settings).
 | GitHub App name | Anything unique, e.g. `kod-steven`. Its URL name (the "slug") is used below. |
 | Homepage URL | Any URL, e.g. the repository's. |
 | Callback URL, Setup URL, device flow | Leave empty and off. |
-| Webhook > Active | On. |
-| Webhook URL | `https://<public host>/webhook`: a public HTTPS address that forwards to the host's `networking.ingress_listen`. The host itself stays private; [step 0](#0-a-public-webhook-url-with-ngrok) sets this up with ngrok. |
-| Webhook secret | The contents of the host's `github.webhook_secret_file`. `kod-host init` can generate that file; paste its contents here. |
+| Webhook > Active | Off with polling (the default). On only with `trigger: "webhook"`. |
+| Webhook URL | Webhook trigger only: `https://<public host>/webhook`, a public HTTPS address that forwards to the host's `networking.ingress_listen`. [Step 0](#0-only-for-trigger-webhook-a-public-webhook-url-with-ngrok) sets this up with ngrok. |
+| Webhook secret | Webhook trigger only: the contents of the host's `github.webhook_secret_file`, which `kod-host init` generates. |
 | Where can this App be installed? | **Only on this account.** |
 
 **Repository permissions** (leave everything else at *No access*):
@@ -72,7 +99,7 @@ settings).
 
 No organization or account permissions.
 
-**Subscribe to events:** **Issues** and **Issue comment** only.
+**Subscribe to events:** none with polling. With `trigger: "webhook"`: **Issues** and **Issue comment** only.
 
 Click **Create GitHub App**.
 

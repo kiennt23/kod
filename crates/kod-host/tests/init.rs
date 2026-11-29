@@ -57,6 +57,11 @@ fn host() -> (tempfile::TempDir, PathBuf) {
 
 /// A stand-in for api.github.com that answers the lookup's calls and records them.
 fn github() -> (String, Arc<Mutex<Vec<String>>>) {
+    github_with(String::new())
+}
+
+/// `github` that also converts the manifest code `fixturecode` into an App whose key is `pem`.
+fn github_with(pem: String) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -98,6 +103,10 @@ fn github() -> (String, Arc<Mutex<Vec<String>>>) {
                 ),
                 "GET /users/kod-test%5Bbot%5D" => (200, json!({"id": 44})),
                 "DELETE /installation/token" => (204, Value::Null),
+                "POST /app-manifests/fixturecode/conversions" if !pem.is_empty() => (
+                    201,
+                    json!({"id": 5, "slug": "kod-test", "pem": pem, "html_url": "https://github.com/apps/kod-test", "webhook_secret": null}),
+                ),
                 _ => (404, json!({"message": "Not Found"})),
             };
             let text = if reply.is_null() {
@@ -216,7 +225,15 @@ fn repo_add_looks_up_the_ids_and_the_config_then_passes_check() {
     let (result, out) = repo_add(
         &target,
         &api,
-        &["Acme/App", "5", pem.to_str().unwrap(), "", "kiennt23", ""],
+        &[
+            "Acme/App",
+            "n",
+            "5",
+            pem.to_str().unwrap(),
+            "",
+            "kiennt23",
+            "",
+        ],
     );
     assert!(result.unwrap(), "{out}");
     assert!(out.contains("configuration valid"), "{out}");
@@ -270,7 +287,15 @@ fn advanced_rerun_shows_every_value_and_enter_keeps_them() {
         repo_add(
             &target,
             &api,
-            &["acme/app", "5", pem.to_str().unwrap(), "", "kiennt23", ""]
+            &[
+                "acme/app",
+                "n",
+                "5",
+                pem.to_str().unwrap(),
+                "",
+                "kiennt23",
+                ""
+            ]
         )
         .0
         .unwrap()
@@ -294,7 +319,7 @@ fn a_missing_app_installation_is_explained() {
     let (result, out) = repo_add(
         &target,
         &api,
-        &["other/repo", "5", pem.to_str().unwrap(), ""],
+        &["other/repo", "n", "5", pem.to_str().unwrap(), ""],
     );
     assert!(result.is_err());
     assert!(
@@ -322,7 +347,15 @@ fn repo_add_needs_a_config_and_asks_before_replacing() {
         repo_add(
             &target,
             &api,
-            &["acme/app", "5", pem.to_str().unwrap(), "", "kiennt23", ""]
+            &[
+                "acme/app",
+                "n",
+                "5",
+                pem.to_str().unwrap(),
+                "",
+                "kiennt23",
+                ""
+            ]
         )
         .0
         .unwrap()
@@ -370,4 +403,102 @@ fn a_path_through_a_symlink_is_refused_with_the_real_path() {
         )),
         "{out}"
     );
+}
+
+#[test]
+fn repo_add_can_create_the_app_through_the_manifest_flow() {
+    let (_dir, base) = host();
+    let target = base.join("connected.json");
+    quick_setup(&target);
+    let c = config(&target);
+    assert_eq!(c["github"]["trigger"], "poll", "new configs poll");
+    let pem = fs::read_to_string(base.parent().unwrap().join("downloads/app.pem")).unwrap();
+    let (api, seen) = github_with(pem.clone());
+    // Create: yes; the browser page did not load, so the code is pasted; installed: yes.
+    let (result, out) = repo_add(
+        &target,
+        &api,
+        &["acme/app", "", "fixturecode", "", "", "kiennt23", ""],
+    );
+    assert!(result.unwrap(), "{out}");
+    assert!(out.contains("Open http://127.0.0.1:"), "{out}");
+    assert!(
+        out.contains("https://github.com/apps/kod-test/installations/new"),
+        "{out}"
+    );
+    assert!(!out.contains("App ID\n"), "the App ID is not asked:\n{out}");
+    assert!(
+        !out.contains("Webhook secret\" field"),
+        "a polling host has no webhook secret to paste:\n{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(base.join("secrets/app.pem")).unwrap(),
+        pem
+    );
+    assert_eq!(mode(&base.join("secrets/app.pem")), 0o600);
+    let c = config(&target);
+    assert_eq!(c["github"]["app"]["app_id"], 5);
+    assert_eq!(c["github"]["product"]["installation_id"], 22);
+    assert_eq!(c["github"]["trigger"], "poll");
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.contains(&"POST /app-manifests/fixturecode/conversions".to_string()),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn the_manifest_asks_only_what_kod_needs_and_no_webhook() {
+    use kod_host::init::manifest::{manifest, pasted_code};
+    let m = manifest("acme/app", "kod-acme-app", "http://127.0.0.1:9/callback");
+    assert_eq!(
+        m["default_permissions"],
+        json!({"contents":"write","pull_requests":"write","issues":"write","metadata":"read"})
+    );
+    assert_eq!(m["default_events"], json!([]));
+    assert_eq!(m["hook_attributes"]["active"], false);
+    assert_eq!(m["public"], false);
+    assert_eq!(pasted_code(" abc123 ", "s"), Some("abc123".into()));
+    assert_eq!(
+        pasted_code("http://127.0.0.1:9/callback?code=abc&state=s", "s"),
+        Some("abc".into())
+    );
+    assert_eq!(
+        pasted_code("http://127.0.0.1:9/callback?code=abc&state=other", "s"),
+        None
+    );
+    assert_eq!(pasted_code("", "s"), None);
+    assert_eq!(pasted_code("a b", "s"), None);
+}
+
+#[test]
+fn the_local_page_posts_the_manifest_and_catches_only_its_own_redirect() {
+    use kod_host::init::manifest::Page;
+    let page = Page::start(
+        "https://github.example",
+        Some("acme"),
+        "acme/app",
+        "kod-acme-app",
+    )
+    .unwrap();
+    assert!(page.url.starts_with("http://127.0.0.1:"));
+    let get = |path: &str| {
+        reqwest::blocking::get(format!("{}{path}", page.url))
+            .unwrap()
+            .text()
+            .unwrap()
+    };
+    let start = get("");
+    assert!(
+        start.contains(&format!(
+            "action=\"https://github.example/organizations/acme/settings/apps/new?state={}\"",
+            page.state
+        )),
+        "{start}"
+    );
+    assert!(start.contains("name=manifest"), "{start}");
+    assert!(get("callback?code=forged&state=wrong").contains("not the page"));
+    assert_eq!(page.code(), None);
+    assert!(get(&format!("callback?code=real1&state={}", page.state)).contains("created"));
+    assert_eq!(page.code(), Some("real1".into()));
 }

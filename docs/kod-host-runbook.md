@@ -7,7 +7,7 @@
 | Command | What it does |
 | --- | --- |
 | `kod-host init --config <file>` | Sets up the host: a few questions, working defaults for the rest, then a check. `--advanced` shows every value. See below. |
-| `kod-host repo add --config <file>` | Connects the GitHub repository; its ids are looked up with the App key. |
+| `kod-host repo add --config <file>` | Connects the GitHub repository. It can create the GitHub App for you; its ids are looked up with the App key. |
 | `kod-host check --config <file>` | Loads and validates the configuration. Prints `configuration valid` or stops with the reason. Touches no network. |
 | `kod-host serve --config <file>` | Runs the host until SIGINT or SIGTERM. |
 | `kod-host snapshot activate --config <file> --manifest <candidate>` | Replaces the approved-document manifest, see below. |
@@ -30,7 +30,7 @@ kod-host repo add --config /srv/kod/connected.json   # now or later
 
 Everything else gets a working default: every file under the config file's directory, per-run limits of 200 requests, 2,000,000 tokens and $10, local listeners, sandbox sizes. It shows a short summary, writes the file (mode 0600, an existing file kept as `<file>.bak`), creates the directories (mode 0700) and the files it can make itself (random webhook secret and command keys, `prices.json`, the default policy and tracker mapping), lists what you still have to supply, and runs the same validation as `kod-host check`.
 
-`repo add` asks for the repository, the App ID and the `.pem` you downloaded from the App's settings, and your GitHub login. With your yes it reads the rest from GitHub with the App key (installation, repository id, base branch, guard ruleset, bot user), through a read-only token for that one repository that it revokes right after. Anything it cannot find is asked instead, with where to find it. It copies the key in and writes `dispatcher.json`. The host serves one repository; `repo add` on a connected host asks before replacing it.
+`repo add` asks for the repository, then offers to create kod's GitHub App in your browser through GitHub's manifest flow ([GitHub App setup](github-app-setup.md#quick-path-let-kod-host-repo-add-create-the-app)). It saves the key and the App ID, and waits while you install the App. Answer no to give the App ID and the `.pem` of an App you made by hand instead. It also asks for your GitHub login. With your yes it reads the rest from GitHub with the App key (installation, repository id, base branch, guard ruleset, bot user), through a read-only token for that one repository that it revokes right after. Anything it cannot find is asked instead, with where to find it. It copies the key in and writes `dispatcher.json`. The host serves one repository; `repo add` on a connected host asks before replacing it.
 
 Run `init` again at any time: it keeps every value and asks only for what is still missing. `kod-host init --advanced` walks through every value with its current default, including the optional acceptance section. The wizard never writes the acceptance authorization record; that stays the owner's decision.
 
@@ -75,8 +75,8 @@ The status refresh runs on a 30 second loop after start.
 
 | Value | How | Needs |
 | --- | --- | --- |
-| `poll` (the example config) | Every `github.poll_seconds` (default 20, 5 to 300) the host reads the issues updated since its last poll, their label events and new comments, with its own tracker token. The first poll only marks where to start. | Nothing public. The App needs no webhook (leave **Webhook > Active** off). |
-| `webhook` (when the field is absent) | GitHub pushes signed deliveries to `/webhook`. | A public HTTPS URL forwarding to `ingress_listen`, and the App's webhook URL and secret. |
+| `poll` (the default) | Every `github.poll_seconds` (default 20, 5 to 300) the host reads the issues updated since its last poll, their label events and new comments, with its own tracker token. The first poll only marks where to start. | Nothing public. The App needs no webhook (leave **Webhook > Active** off). |
+| `webhook` | GitHub pushes signed deliveries to `/webhook`. | A public HTTPS URL forwarding to `ingress_listen`, and the App's webhook URL and secret. |
 
 Pick one: a polling host does not serve `/webhook`, so the same event can never arrive twice. A failed poll is logged as `tracker poll failed` and retried at the next tick; it never closes admission. `webhook_secret_file` is still required in both modes for now.
 

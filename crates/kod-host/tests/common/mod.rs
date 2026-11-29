@@ -136,7 +136,7 @@ pub fn config(root: &Path, db: &Path) -> Arc<FsConfig> {
             "app": {"app_id": 1, "private_key": p("key.pem")},
             "tracker": {"repo": "acme/tasks", "comment_author_id": 1},
             "tracker_repository_id": 1, "tracker_installation_id": 1,
-            "mapping": "/g", "webhook_secret_file": "/w", "owner_key_file": "/o",
+            "mapping": "/g", "webhook_secret_file": "/w", "trigger": "webhook", "owner_key_file": "/o",
             "backup_key_file": null, "agent_name": "kod-agent", "agent_email": "agent@kod.invalid"},
         "model": {"endpoint_name": "m", "upstream": "http://127.0.0.1:1", "api_key_file": "/k",
             "models": ["x"], "selected_model": "x", "prices": "/pr", "allowed_paths": "/v1/messages",

@@ -18,10 +18,12 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 pub mod lookup;
+pub mod manifest;
 
 const EXAMPLE: &str = include_str!("../../../config/connected.example.json");
 const MAPPING: &str = include_str!("../../../registry/trackers/github.json");
 pub const GITHUB_API: &str = "https://api.github.com";
+pub const GITHUB_WEB: &str = "https://github.com";
 const IMAGE_PLACEHOLDER: &str = "REQUIRED OWNER DIGEST";
 /// The repository's default policy, installed when the policy directory is empty.
 const POLICY: &[(&str, &str)] = &[
@@ -140,7 +142,7 @@ const LOCATIONS: &[(&str, &str, &str)] = &[
     (
         "/github/webhook_secret_file",
         "secrets/webhook",
-        "Webhook secret shared with the GitHub App. The wizard generates it.",
+        "Webhook secret, used only with github.trigger \"webhook\". The wizard generates it.",
     ),
     (
         "/github/owner_key_file",
@@ -172,6 +174,8 @@ pub struct Options {
     pub mode: Mode,
     /// GitHub's API root; tests point it at a local fixture.
     pub api: String,
+    /// GitHub's web root, where the App-manifest form is posted.
+    pub web: String,
     /// Whether input is a terminal, so pasted keys can be read without echo.
     pub terminal: bool,
 }
@@ -180,6 +184,7 @@ impl Options {
         Options {
             mode,
             api: GITHUB_API.into(),
+            web: GITHUB_WEB.into(),
             terminal: false,
         }
     }
@@ -598,7 +603,12 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             (
                 "Listeners",
                 format!(
-                    "webhooks {}, sandbox gateway {}",
+                    "{} {}, sandbox gateway {}",
+                    if c["github"]["trigger"] == "webhook" {
+                        "webhooks and commands"
+                    } else {
+                        "commands (events are polled)"
+                    },
                     c["networking"]["ingress_listen"]
                         .as_str()
                         .unwrap_or_default(),
@@ -719,7 +729,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     fn github(&mut self, d: &Value, c: &mut Value, plan: &mut Plan) -> Result<()> {
         self.section(
             "GitHub repository",
-            "kod opens pull requests through a GitHub App installed on the repository. If you have no App yet,\ndocs/github-app-setup.md walks through creating it. You need the App ID and a private key (.pem) from the App's settings.",
+            "kod opens pull requests through a GitHub App installed on the repository. The wizard can create\nthe App for you, or you give the App ID and private key (.pem) of one you made (docs/github-app-setup.md).",
         )?;
         let quiet = std::mem::replace(&mut self.quiet, false);
         let repo: String = self.ask(
@@ -728,13 +738,26 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             text(d, "/github/product/repo"),
             Box::new(repo),
         )?;
-        let app_id: u64 = self.ask(
-            "App ID",
-            "Shown at the top of the App's settings page on GitHub.",
-            number(d, "/github/app/app_id"),
-            Box::new(positive),
-        )?;
         let dest = path(c, "/github/app/private_key").unwrap_or_default();
+        let created = if number(d, "/github/app/app_id").is_none()
+            && !dest.exists()
+            && self.ask_yes(
+                "Create kod's GitHub App now, in your browser? (n if you already made one by hand)",
+                true,
+            )? {
+            Some(self.create_app(&repo, &dest)?)
+        } else {
+            None
+        };
+        let app_id: u64 = match &created {
+            Some(app) => app.id,
+            None => self.ask(
+                "App ID",
+                "Shown at the top of the App's settings page on GitHub.",
+                number(d, "/github/app/app_id"),
+                Box::new(positive),
+            )?,
+        };
         let key = if dest.exists() {
             dest.clone()
         } else {
@@ -884,10 +907,72 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         put(c, "/github/backup_key_file", backup_key);
         put(c, "/github/agent_name", json!(agent_name));
         put(c, "/github/agent_email", json!(agent_email));
+        for (pointer, absent) in [
+            ("/github/trigger", json!("poll")),
+            ("/github/poll_seconds", json!(20)),
+        ] {
+            put(c, pointer, d.pointer(pointer).cloned().unwrap_or(absent));
+        }
         if let Some(acceptance) = c.get_mut("acceptance").filter(|a| a.is_object()) {
             acceptance["disposable_repo"] = json!(repo);
         }
         Ok(())
+    }
+
+    /// Creates the App through GitHub's manifest flow, saves its key at `dest` and waits until
+    /// it is installed on `repo`.
+    fn create_app(&mut self, repo: &str, dest: &Path) -> Result<manifest::Created> {
+        let (owner, name) = repo.split_once('/').context("repository is owner/name")?;
+        let org = manifest::is_org(&self.options.api, owner).then_some(owner);
+        // App names are global on GitHub and at most 34 characters; GitHub's page lets you edit it.
+        let app_name: String = format!("kod-{owner}-{name}").chars().take(34).collect();
+        let page = manifest::Page::start(&self.options.web, org, repo, &app_name)?;
+        let port = page
+            .url
+            .trim_end_matches('/')
+            .rsplit(':')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        self.say(format!(
+            "\nOpen {} in a browser on this computer. On a remote host, first run\n  ssh -L {port}:127.0.0.1:{port} <this host>\nand open it on your own machine. GitHub shows the App's name ({app_name}); change it if GitHub\nsays it is taken, then click \"Create GitHub App\". The App gets only what kod needs: contents, pull\nrequests and issues (read and write), and no webhook.",
+            page.url
+        ))?;
+        let mut code = None;
+        for _ in 0..5 {
+            write!(
+                self.out,
+                "\nPress Enter when the page says the App is created. If it did not load, paste the address\nyour browser ended on. > "
+            )?;
+            let answer = self.line()?;
+            code = page
+                .code()
+                .or_else(|| manifest::pasted_code(&answer, &page.state));
+            if code.is_some() {
+                break;
+            }
+            self.say("  ! GitHub has not sent the App back yet.")?;
+        }
+        let code =
+            code.context("GitHub never sent the new App back; run `kod-host repo add` again")?;
+        let app = manifest::convert(&self.options.api, &code)?;
+        if let Some(parent) = dest.parent() {
+            create_private_dirs(parent)?;
+        }
+        create_private_file(dest, app.pem.as_bytes())
+            .with_context(|| format!("saving the App's private key to {}", dest.display()))?;
+        self.say(format!(
+            "Created {} (App ID {}). Its private key is saved to {} (mode 0600) now,\nbecause GitHub hands it over only once.",
+            app.slug,
+            app.id,
+            dest.display()
+        ))?;
+        self.say(format!(
+            "\nNow install it on {repo}: open {}/installations/new, choose \"Only select repositories\",\npick {repo} and click Install.",
+            app.html_url.trim_end_matches('/')
+        ))?;
+        while !self.ask_yes(&format!("Installed on {repo}?"), true)? {}
+        Ok(app)
     }
 
     /// Looks the repository's ids up with the App key, after one yes.
@@ -1135,7 +1220,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         }
         let ingress: String = self.ask(
             "networking.ingress_listen",
-            "Address for webhooks and signed commands. Put your reverse proxy in front of it.",
+            "Address for signed kill/resume commands, and for GitHub webhooks when github.trigger is \"webhook\".\nWith polling (the default) keep it on 127.0.0.1; only a webhook host needs a reverse proxy or tunnel in front.",
             text(d, "/networking/ingress_listen"),
             Box::new(socket),
         )?;
@@ -1154,7 +1239,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         )?;
         let hosts: Vec<String> = self.ask(
             "networking.accepted_hosts",
-            "Host names the ingress accepts (the public name GitHub sends webhooks to), comma-separated.",
+            "Host names the ingress accepts, comma-separated (with webhooks: the public name GitHub sends them to).",
             list(d, "/networking/accepted_hosts"),
             Box::new(|s| {
                 let items = split(s);
@@ -1556,8 +1641,11 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             ),
         ] {
             if let Some(p) = path(c, pointer).filter(|p| !p.exists()) {
-                let note = note.replace("{}", &p.display().to_string());
-                jobs.push((p, random_hex()?.into_bytes(), what.into(), Some(note)));
+                // A polling host has no webhook to share the secret with.
+                let polling = c["github"]["trigger"] != "webhook";
+                let note = (!(polling && pointer == "/github/webhook_secret_file"))
+                    .then(|| note.replace("{}", &p.display().to_string()));
+                jobs.push((p, random_hex()?.into_bytes(), what.into(), note));
             }
         }
         if jobs.is_empty() {
