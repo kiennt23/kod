@@ -30,15 +30,31 @@ mode 0600. Keep databases and credentials outside agent-visible mounts.
 Image references are immutable digests. Confirm sandbox network egress
 restrictions and gate-host isolation from actual host inventory.
 
-Set these variables from operator-provided paths before the commands below:
+### The five paths the commands below use
 
-| Variable | Source and meaning |
-| --- | --- |
-| `CONNECTED_CONFIG` | Reviewed active host configuration with owner-supplied repository/App/model IDs, secret references and positive limits |
-| `CANDIDATE_CONFIG` | A copy of that configuration pointing only `paths.approval_manifest` at the staged manifest |
-| `SNAPSHOT_STAGE` | A new private staging directory outside every sandbox and PR workspace |
-| `APPROVAL_EXPORT` | Owner-provided export of the exact revision already signed off by the artifact's named approver |
-| `EVIDENCE_DIR` | A new private directory under ignored `.omo/evidence/phase1-connected/` for this acceptance invocation; the command creates it exclusively |
+The commands in the rest of this page use five shell variables. Each is a
+path on the host machine that you choose; nothing creates them for you
+except where noted. A layout that works, with everything for Kod under
+`/srv/kod`:
+
+```sh
+export CONNECTED_CONFIG=/srv/kod/connected.json
+export CANDIDATE_CONFIG=/srv/kod/connected.candidate.json
+export SNAPSHOT_STAGE=/srv/kod/snapshots/2026-11-29-design-v3
+export APPROVAL_EXPORT=/srv/kod/exports/design-v3
+export EVIDENCE_DIR="$PWD/.omo/evidence/phase1-connected/$(date -u +%Y%m%dT%H%M%SZ)"
+```
+
+| Variable | What it is | How you make it |
+| --- | --- | --- |
+| `CONNECTED_CONFIG` | The host's configuration file: the one `serve` runs with. It names the repository, GitHub App, model endpoint, secret files and limits. | Copy `config/connected.example.json`, replace every `REQUIRED OWNER VALUE` and `0` (see the [host runbook](kod-host-runbook.md#config)), then run `kod-host check --config "$CONNECTED_CONFIG"` until it prints `configuration valid`. |
+| `CANDIDATE_CONFIG` | A throwaway copy of `CONNECTED_CONFIG` used only to check a new snapshot before it goes live. It differs in one field: `paths.approval_manifest` points at `$SNAPSHOT_STAGE/manifest.json`. | `cp "$CONNECTED_CONFIG" "$CANDIDATE_CONFIG"`, then edit that one field. `serve` never uses it. |
+| `SNAPSHOT_STAGE` | A new, empty directory where you assemble the next set of approved documents and their `manifest.json`. Use a new one per snapshot, and never inside a sandbox, run or PR workspace. | The commands in the next section create it (`install -d -m 700`). It must not exist yet. |
+| `APPROVAL_EXPORT` | Where the approved document's file already is: the exact revision its approver signed off, exported from wherever it was written (for a Google Doc, *File > Download > Plain text*). | You put the file there yourself, for example `$APPROVAL_EXPORT/approved.txt`. Note the revision id, approver, time and sign-off link; the manifest records them. |
+| `EVIDENCE_DIR` | Where one `kod-host accept` run writes its report and private evidence. Use a new path for every run. | `mkdir -p .omo/evidence/phase1-connected` once (the folder is git-ignored). `accept` creates the final directory itself and refuses one that already exists. |
+
+All of these hold private material. Create them as the user that runs
+`kod-host`, with `umask 077`: directories end up mode 0700 and files 0600.
 
 `kod-host check` validates local files without network calls or database
 creation. A successful check does not prove remote permissions, egress,
