@@ -25,12 +25,17 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Walk through creating or editing the configuration, then check it.
+    /// Set up this host: a few questions, working defaults for the rest, then a check.
     Init {
-        /// The configuration file to write. An existing file is edited: its values are the defaults.
+        /// The configuration file to write. Run again on an existing file to fill in what is missing.
         #[arg(long)]
         config: PathBuf,
+        /// Show and change every setting, not only the ones without a default.
+        #[arg(long)]
+        advanced: bool,
     },
+    #[command(subcommand)]
+    Repo(Repo),
     Serve {
         #[arg(long)]
         config: PathBuf,
@@ -46,6 +51,40 @@ enum Command {
     },
     #[command(subcommand)]
     Snapshot(Snapshot),
+}
+#[derive(Subcommand)]
+enum Repo {
+    /// Connect the GitHub repository this host works on; its ids are looked up with the App key.
+    Add {
+        #[arg(long)]
+        config: PathBuf,
+        /// Show every value, not only the ones that could not be looked up.
+        #[arg(long)]
+        advanced: bool,
+    },
+}
+fn wizard_options(advanced: bool) -> kod_host::init::Options {
+    use std::io::IsTerminal;
+    let mode = if advanced {
+        kod_host::init::Mode::Advanced
+    } else {
+        kod_host::init::Mode::Quick
+    };
+    kod_host::init::Options {
+        terminal: std::io::stdin().is_terminal(),
+        ..kod_host::init::Options::new(mode)
+    }
+}
+fn wizard_exit(result: Result<bool>) -> ! {
+    let code = match result {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(e) => {
+            eprintln!("\nstopped: {e:#}");
+            2
+        }
+    };
+    std::process::exit(code);
 }
 #[derive(Subcommand)]
 enum Snapshot {
@@ -99,22 +138,37 @@ fn main() -> Result<()> {
             std::process::exit(code);
         }
         Command::Check { config } => {
-            kod_host::config::FsConfig::load(&config)?;
+            if let Err(e) = kod_host::config::FsConfig::load(&config) {
+                // Name the next step when the gap is one the wizard fills.
+                let unconnected = std::fs::read(&config)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .is_some_and(|v| {
+                        v.pointer("/github/product/repository_id") == Some(&serde_json::json!(0))
+                    });
+                if unconnected {
+                    eprintln!(
+                        "no repository connected yet: run kod-host repo add --config {}",
+                        config.display()
+                    );
+                }
+                return Err(e);
+            }
             println!("configuration valid");
             Ok(())
         }
-        Command::Init { config } => {
-            let code =
-                match kod_host::init::run(&config, std::io::stdin().lock(), std::io::stdout()) {
-                    Ok(true) => 0,
-                    Ok(false) => 1,
-                    Err(e) => {
-                        eprintln!("\ninit stopped: {e:#}");
-                        2
-                    }
-                };
-            std::process::exit(code);
-        }
+        Command::Init { config, advanced } => wizard_exit(kod_host::init::run(
+            &config,
+            std::io::stdin().lock(),
+            std::io::stdout(),
+            wizard_options(advanced),
+        )),
+        Command::Repo(Repo::Add { config, advanced }) => wizard_exit(kod_host::init::repo_add(
+            &config,
+            std::io::stdin().lock(),
+            std::io::stdout(),
+            wizard_options(advanced),
+        )),
         Command::Serve {
             config,
             acceptance_from_seq,
