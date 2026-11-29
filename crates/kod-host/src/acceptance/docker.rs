@@ -68,11 +68,13 @@ pub fn preflight(config: &FsConfig) -> std::result::Result<(), Blocked> {
     }
     // Only the fixed text of our own digest rule is matched; nothing from the error is kept.
     config.validate_local().map_err(|e| {
-        Blocked(if format!("{e:#}").contains("sandbox image must be pinned") {
-            "image_digest"
-        } else {
-            "local_validation"
-        })
+        Blocked(
+            if format!("{e:#}").contains("sandbox image must be pinned") {
+                "image_digest"
+            } else {
+                "local_validation"
+            },
+        )
     })
 }
 fn observed(name: &str, ok: bool, observation: Observation) -> Scenario {
