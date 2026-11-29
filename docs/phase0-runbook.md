@@ -6,7 +6,10 @@
   so nothing else runs there.
 - Check cgroup v2 with `stat -fc %T /sys/fs/cgroup`, which must print
   `cgroup2fs`, and a kernel of 5.19 or newer for `memory.peak`.
-- Docker and git installed.
+- Docker, git, a C compiler (`build-essential`) and Rust through
+  [rustup](https://rustup.rs) installed; see "Prerequisites" in the
+  [README](../README.md#prerequisites). The toolchain version comes from
+  `rust-toolchain.toml`.
 - The model key lives in the host's secret store and is exported as
   `KOD_API_KEY` only in the shell that runs `kod-eval`.
 - Use a key for a provider workspace with a monthly spend limit set at the
@@ -20,7 +23,17 @@ Record every version in `evals/VERSIONS.md`.
 
     RUST=$(sed -n 's/^channel = "\([^"]*\)".*/\1/p' rust-toolchain.toml)
     docker build -t kod-llm-proxy --build-arg RUST_VERSION=$RUST -f images/proxy/Dockerfile .
-    # The sandbox image: use the exact command and versions in evals/VERSIONS.md.
+    # The sandbox image; versions must match evals/VERSIONS.md.
+    docker build -t kod-sandbox-rust \
+      --build-arg RUST_VERSION=$RUST \
+      --build-arg BASE=rust:1.99.0-bookworm@sha256:114c7a4425406451c2866b6aafe69fe29b1b298832db1277d411ac73c82d04d6 \
+      --build-arg NODE_VERSION=22.23.3 \
+      --build-arg CLAUDE_CODE_VERSION=2.1.296 \
+      --build-arg NEXTEST_VERSION=0.9.148 \
+      -f images/sandbox/Dockerfile .
+
+These images are never pulled from a registry; `docker run` on an image you
+have not built fails with "pull access denied".
 
 Build one sandbox image per product language and pin its base image by digest.
 Claude Code runs on the Node.js the Dockerfile installs from nodejs.org

@@ -16,6 +16,8 @@ separate caches. Follow the [host configuration](kod-host-runbook.md),
 and [gate activation](gates-runbook.md). No acceptance command provisions
 an App, changes protection rules, merges a PR or enables auto-merge.
 
+The build machine needs Rust through [rustup](https://rustup.rs), a C
+compiler and git; see "Prerequisites" in the [README](../README.md#prerequisites).
 Build normal deployment binaries without test features:
 
 ```sh
