@@ -72,6 +72,19 @@ Missing evidence never reads as clean.
 
 Run on a dedicated Linux host with Docker (see the runbook for why).
 
+### Prerequisites
+
+Every machine that builds or runs Kod needs:
+
+- **Rust** through [rustup](https://rustup.rs): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`,
+  then open a new shell. The repository pins its toolchain (`rust-toolchain.toml`,
+  currently 1.99.0) and the first `cargo` command downloads it.
+- **A C compiler and linker**, because SQLite is compiled in: `build-essential`
+  on Debian/Ubuntu, `xcode-select --install` on macOS.
+- **git**, and **Docker** (Engine on Linux; cgroup v2 for the eval host).
+
+No Kod image is published: every `kod-*` image is built locally from `images/`.
+
 ```sh
 # 1. Install the CLI and build the images
 cargo install --path crates/kod-eval --locked   # puts kod-eval in ~/.cargo/bin
