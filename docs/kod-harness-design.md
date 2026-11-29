@@ -47,7 +47,7 @@ This implements the control architecture in [*DevSecOps SDLC with AI Agents*](de
 
 - **Issue tracker:** the ticket is the task spec. Only team members can add the agent label.
 
-- **Dispatcher:** a small webhook service. It rejects tickets that are missing acceptance criteria, touch a restricted area, or would push agent work past the team's WIP limit.
+- **Dispatcher:** a small service that polls the tracker for events (or takes its webhooks). It rejects tickets that are missing acceptance criteria, touch a restricted area, or would push agent work past the team's WIP limit.
 
 - **Sandbox run:** one throwaway container per ticket, running our agent loop (or another conforming runner) with our skills and hooks loaded.
 
@@ -85,7 +85,7 @@ This implements the control architecture in [*DevSecOps SDLC with AI Agents*](de
 
 **Run identity and lifecycle:**
 
-- A run is keyed by ticket ID and ticket revision. Webhook deliveries are deduplicated by the hash of the signed body, so a retried or duplicate event can't start a second run.
+- A run is keyed by ticket ID and ticket revision. Webhook deliveries are deduplicated by the hash of the signed body, and polled events by the tracker's own event ID, so a retried or duplicate event can't start a second run.
 
 - Admission is atomic: the dispatcher checks the WIP limit and records the run in one transaction.
 
@@ -204,7 +204,7 @@ A richer UI comes later, once the team has used these and knows what it's missin
 | Agent loop | Build | Our own Rust agent loop. Other loops (Claude Code, Codex) plug in through the runner contract | We control context, tools, footprint and audit evidence. Vendor runners set the bar it must meet on evals |
 | Model access | Pluggable | Any approved endpoint (cloud provider in region, Anthropic API with zero data retention, self-hosted), reached through our own LLM gateway and chosen per run by the model routing policy | Residency and vendor terms differ by data class and regime, so the choice is configuration, not code |
 | Sandbox | Build | Our own sandbox runner: one short-lived container per ticket on hosts we control, with the egress allowlist enforced from phase 0 | Egress control is a core security control, so it can't depend on a hosted runner |
-| Dispatcher | Build | A webhook service | Our rules: who can delegate, what is eligible, the WIP limit |
+| Dispatcher | Build | A service fed by tracker polling or webhooks | Our rules: who can delegate, what is eligible, the WIP limit |
 | Tool gateway | Build | An MCP proxy, plus our own tracker and docs tools | Our allowlists and token broker, and the seam for scaling out |
 | Policy | Build | Rego rules in a reviewed repo, evaluated in-process | Rules become code that can be reviewed and tested |
 | Repo context | Build | AGENTS.md, skills and Rust hooks in one package. Pluggable runners read it through their own entry points (CLAUDE.md imports AGENTS.md) | This is where quality comes from, and the IDE reuses it later |
@@ -712,6 +712,7 @@ Decisions taken in the phase 1 plans and code that the sections above do not sta
 
 | Decision | Plan |
 | --- | --- |
+| Tracker events can be polled instead of pushed (`github.trigger: "poll"`). Every agent tool that runs on its owner's machines connects outbound only; a public webhook URL was the main setup cost and no control depended on it. Polled events are read with the host's own tracker token, the cursor is stored with the queued events in one transaction, and the webhook route is not served in that mode. | [kod-host runbook](kod-host-runbook.md#trigger-poll-or-webhook) |
 | The audit log is SQLite (WAL, `synchronous=FULL`), one file on the audit host. Writers must be on that host; move to Postgres when one has to run elsewhere. Integrity comes from the external checkpoints, not the database. Retention clears payloads (sets them NULL); the hash chain covers the payload hash, so it still verifies. | [audit](superpowers/plans/2026-10-15-phase1-audit.md) |
 | The dispatcher's queue and run table are SQLite too, one file, one process. The database enforces the rules: one live run per ticket, forward-only state moves. | [dispatcher](superpowers/plans/2026-10-16-phase1-dispatcher.md) |
 | A run reaches the LLM gateway and the tool gateway by a per-run token in the URL (`/r/<token>`, at least 32 lower-case hex characters, kept as its SHA-256). The sandbox holds no key. | [LLM gateway](superpowers/plans/2026-10-15-phase1-llm-gateway.md), [tool gateway](superpowers/plans/2026-10-16-phase1-tool-gateway.md) |

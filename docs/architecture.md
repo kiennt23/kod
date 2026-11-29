@@ -22,7 +22,7 @@ flowchart TB
   po -.->|"Approves docs (planned)"| gdocs
   kill -->|"Stop and resume, signed CLI"| kod
   aud -->|"Reads checkpoints"| cp
-  gh -->|"Signed webhooks"| kod
+  gh -->|"Events: polled by Kod, or signed webhooks"| kod
   kod -->|"Comments, draft PR, checks"| gh
   kod -->|"Model calls"| llm
   kod -.->|"Read approved docs (planned)"| gdocs
@@ -37,7 +37,7 @@ flowchart TB
   class gdocs planned
 ```
 
-Kod receives signed GitHub webhooks, runs an agent in a sandbox and publishes only a draft PR to its own `agent/<ticket>` branch. Humans own every merge; nothing auto-merges.
+Kod polls GitHub for issue events (or receives its signed webhooks), runs an agent in a sandbox and publishes only a draft PR to its own `agent/<ticket>` branch. Humans own every merge; nothing auto-merges.
 Every external operation (GitHub, model, docs) goes through a gateway that checks policy, injects a short-lived credential and records the decision. The sandbox holds no long-lived credentials.
 Audit checkpoints go to a store the harness host cannot alter, so an auditor can detect tampering or truncation.
 Google Docs is planned (sub-plan 9, not started). Until then approved documents are local trusted exports.
@@ -72,7 +72,7 @@ flowchart TB
     dispdb[("<b>Dispatcher DB</b><br/>[SQLite]<br/>Queue, runs, follow-ups")]
   end
 
-  gh -->|"Signed webhooks, HTTPS"| disp
+  disp -->|"Polls issue events, HTTPS (or takes signed webhooks)"| gh
   eng -->|"Labels, reviews"| gh
   kill -->|"Signed CLI"| disp
   disp -->|"Reads, writes"| dispdb
@@ -215,7 +215,7 @@ flowchart TB
 ```
 
 `kod-host` is an assembly binary, not a new domain service: it reuses the existing routers and libraries and adds concrete adapters. Component names are the source files in `crates/kod-host/src`.
-Route split: `service` mounts only the webhook and signed command routes on `ingress_listen`; the per-run tool (`/r/{token}/mcp`) and model routes are mounted only on `gateway_listen` (sandbox network).
+Route split: `service` mounts only the signed command route (plus the webhook route when `github.trigger` is `webhook`) on `ingress_listen`; the per-run tool (`/r/{token}/mcp`) and model routes are mounted only on `gateway_listen` (sandbox network).
 Enforced here: the dispatcher row is the sole durable stop flag; revocation starts before waiting for stop; no execution resumes after restart (active runs become NeedsHuman, `publishing` resolves only if the exact draft PR exists).
 Also enforced: collection runs only after the process is quiescent, and refuses binary files, symlinks, renames and mode changes before any forge write. Admitted document revisions are pinned and a live issue edit cannot widen them.
 The additive tables (`run_bindings`, `model_requests`, `tracker_write_intents`) live in the existing dispatcher database.

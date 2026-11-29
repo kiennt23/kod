@@ -33,7 +33,9 @@
     "owner_key_file": "/srv/kod/secrets/owner",
     "backup_key_file": null,
     "agent_name": "REQUIRED OWNER VALUE",
-    "agent_email": "REQUIRED OWNER VALUE"
+    "agent_email": "REQUIRED OWNER VALUE",
+    "trigger": "poll",
+    "poll_seconds": 20
   },
   "model": {
     "endpoint_name": "REQUIRED OWNER VALUE",

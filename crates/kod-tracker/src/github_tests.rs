@@ -30,6 +30,25 @@ struct Store {
     fail_link: bool,
     reject_create: Option<StatusCode>,
     malformed_create: bool,
+    events: BTreeMap<u64, Vec<Value>>,
+}
+
+const OLD: &str = "2026-01-01T00:00:00Z";
+
+fn at(v: &Value, key: &str) -> String {
+    v[key].as_str().unwrap_or(OLD).to_owned()
+}
+
+/// Rows at or after `since`, sorted by `key` as the query asks.
+fn window(mut rows: Vec<Value>, key: &str, query: &HashMap<String, String>) -> Vec<Value> {
+    if let Some(since) = query.get("since") {
+        rows.retain(|v| at(v, key) >= *since);
+    }
+    rows.sort_by_key(|v| at(v, key));
+    if query.get("direction").map(String::as_str) == Some("desc") {
+        rows.reverse();
+    }
+    rows
 }
 
 type Shared = Arc<Mutex<Store>>;
@@ -98,6 +117,15 @@ async fn api(
             _ => missing(),
         };
     }
+    if path == "issues" && method == Method::GET {
+        let per_page: usize = query["per_page"].parse().unwrap();
+        let rows = window(s.issues.values().cloned().collect(), "updated_at", &query);
+        return ok(Value::Array(rows.into_iter().take(per_page).collect()));
+    }
+    if path == "issues/comments" && method == Method::GET {
+        let rows = s.comments.values().flatten().cloned().collect();
+        return ok(page(window(rows, "updated_at", &query), &query));
+    }
     if path == "issues" && method == Method::POST {
         if let Some(status) = s.reject_create.take() {
             return (status, axum::Json(Value::Null));
@@ -130,6 +158,9 @@ async fn api(
             s.issues.get_mut(&n).unwrap()["state"] = body["state"].clone();
         }
         return ok(s.issues[&n].clone());
+    }
+    if parts[2] == "events" {
+        return ok(page(s.events.get(&n).cloned().unwrap_or_default(), &query));
     }
     if parts[2] == "sub_issues" {
         if method == Method::POST {
@@ -738,5 +769,111 @@ fn bot_events_duplicate_signatures_and_invalid_json_are_not_instructions() {
             .parse_webhook(&h.webhook(&value))
             .unwrap()
             .is_none()
+    );
+}
+
+fn label_event(id: u64, event: &str, label: &str, actor: Value, at: &str) -> Value {
+    json!({"id": id, "event": event, "label": {"name": label, "color": "ededed"}, "actor": actor, "created_at": at})
+}
+
+fn ids(polled: &Polled) -> Vec<&str> {
+    polled.deliveries.iter().map(|d| d.id.as_str()).collect()
+}
+
+#[test]
+fn polling_reads_new_label_and_comment_events_once_without_a_webhook() {
+    const T1: &str = "2026-01-01T00:00:05Z";
+    const T2: &str = "2026-01-01T00:00:06Z";
+    let h = Harness::new();
+    let dev = json!({"id": 2, "login": "dev", "type": "User"});
+    let bot = json!({"id": 99, "login": "kod[bot]", "type": "Bot"});
+    let issue_url = |n: u64| format!("https://api.github.com/repos/{REPO}/issues/{n}");
+    {
+        let mut s = h.store.lock().unwrap();
+        s.issues.get_mut(&1).unwrap()["updated_at"] = OLD.into();
+        // Labelled before Kod started: never replayed.
+        s.events
+            .insert(1, vec![label_event(10, "labeled", "kod", dev.clone(), OLD)]);
+    }
+    let start = h.github.poll(None).unwrap();
+    assert!(start.deliveries.is_empty());
+    let quiet = h.github.poll(Some(&start.cursor)).unwrap();
+    assert!(quiet.deliveries.is_empty(), "{:?}", ids(&quiet));
+    assert_eq!(quiet.cursor, start.cursor);
+    {
+        let mut s = h.store.lock().unwrap();
+        let events = s.events.get_mut(&1).unwrap();
+        events.push(label_event(11, "labeled", "kod", dev.clone(), T1));
+        events.push(label_event(
+            12,
+            "labeled",
+            "kod:in-progress",
+            bot.clone(),
+            T1,
+        ));
+        events.push(label_event(13, "labeled", "product", dev.clone(), T1));
+        events.push(label_event(14, "unlabeled", "kod:blocked", dev.clone(), T1));
+        events.push(json!({"id": 15, "event": "assigned", "actor": dev, "created_at": T1}));
+        s.issues.get_mut(&1).unwrap()["updated_at"] = T2.into();
+        let mut pr = issue(2);
+        pr["pull_request"] = json!({"url": "https://api.github.com/repos/acme/app/pulls/2"});
+        pr["updated_at"] = T2.into();
+        s.issues.insert(2, pr);
+        let comment = |id: u64, n: u64, user: &Value, body: &str| json!({"id": id, "issue_url": issue_url(n), "body": body, "user": user, "created_at": T2, "updated_at": T2});
+        s.comments.insert(
+            1,
+            vec![
+                comment(20, 1, &dev, "@kod address review"),
+                comment(21, 1, &bot, "status"),
+            ],
+        );
+        s.comments
+            .insert(2, vec![comment(22, 2, &dev, "on a pull request")]);
+        s.events
+            .insert(2, vec![label_event(16, "labeled", "kod", dev.clone(), T1)]);
+    }
+    let first = h.github.poll(Some(&quiet.cursor)).unwrap();
+    let key = format!("{REPO}#1");
+    assert_eq!(
+        first.deliveries,
+        vec![
+            Delivery {
+                id: "event:11".into(),
+                event: TaskEvent::Labeled {
+                    issue: key.clone(),
+                    by: "dev".into()
+                },
+            },
+            Delivery {
+                id: "event:14".into(),
+                event: TaskEvent::Edited { issue: key.clone() },
+            },
+            Delivery {
+                id: "comment:20".into(),
+                event: TaskEvent::Commented {
+                    issue: key.clone(),
+                    author: "dev".into(),
+                    body: "@kod address review".into(),
+                },
+            },
+            Delivery {
+                id: format!("updated:1:{T2}"),
+                event: TaskEvent::Edited { issue: key },
+            },
+        ]
+    );
+    // The window's edge is read again; only IDs already returned come back.
+    let again = h.github.poll(Some(&first.cursor)).unwrap();
+    assert!(!again.deliveries.is_empty());
+    assert!(
+        ids(&again).iter().all(|id| ids(&first).contains(id)),
+        "{:?}",
+        ids(&again)
+    );
+    assert!(h.github.poll(Some("not a cursor")).is_err());
+    assert!(
+        h.github
+            .poll(Some(r#"{"since":"yesterday","strict":false}"#))
+            .is_err()
     );
 }

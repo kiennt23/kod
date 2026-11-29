@@ -42,6 +42,11 @@ pub fn preflight(config: &FsConfig) -> std::result::Result<(), Blocked> {
         config.model.upstream == "https://connected-fixture.invalid",
         "fixture_upstream",
     )?;
+    // The fixture GitHub delivers signed webhooks; it has no events to poll.
+    check(
+        config.github.trigger == crate::config::Trigger::Webhook,
+        "fixture_trigger",
+    )?;
     for (path, expected) in [
         (
             &config.model.api_key_file,

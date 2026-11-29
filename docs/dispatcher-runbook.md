@@ -1,6 +1,6 @@
 # Dispatcher runbook
 
-`kod-dispatcher` takes tracker webhooks, queues them in SQLite, admits or refuses runs, and starts them through the tool gateway. It is a library mounted by the merged [`kod-host`](kod-host-runbook.md) composition binary. The host exposes signed webhook/command ingress separately from sandbox gateway routes. [Connected acceptance](connected-runbook.md) remains separate from component implementation.
+`kod-dispatcher` takes tracker events, from webhooks or from polling the tracker, queues them in SQLite, admits or refuses runs, and starts them through the tool gateway. It is a library mounted by the merged [`kod-host`](kod-host-runbook.md) composition binary. The host exposes signed webhook/command ingress separately from sandbox gateway routes. [Connected acceptance](connected-runbook.md) remains separate from component implementation.
 
 ## Config
 
@@ -9,6 +9,12 @@ A JSON file with exactly three keys, read with `Config::load`:
     {"repo": "acme/payments", "owner": "<github login>", "backup": "<github login or null>"}
 
 `repo` is lower-case `owner/name`. Logins are lower-cased. The backup must differ from the owner. Owner and backup live here, not only in the policy, so their kill switch works when the policy fails to load. The database path, the policy, the audit log, the tracker adapter and the gateway are passed to `Dispatcher::open`. If the policy failed to load, pass its error: everything that needs it is refused and the owner's or backup's kill switch still works.
+
+## Polling
+
+`Dispatcher::poll` asks the tracker adapter for the events since its stored cursor and queues them exactly as a webhook would be queued. The events and the new cursor are written in one transaction, so a crash or a failed write reads the same events again on the next poll, and each event's tracker ID (`poll:<id>` in the store) makes the second read a duplicate. The very first poll only records where to start: nothing from before it is replayed. Call it on a timer; `kod-host` does when `github.trigger` is `poll`. A polling host has no public address and serves no `/webhook`; use `command_router` instead of `router`.
+
+The GitHub adapter lists the issues updated since the cursor, then reads each one's label events and the new comments on them, with the installation token it already uses for comments. Every update to an issue is also queued as an edit; the dispatcher compares the ticket revision, so an update that changed nothing a run reads does nothing. Events show up within one poll interval plus GitHub's own delay.
 
 ## Webhook setup
 

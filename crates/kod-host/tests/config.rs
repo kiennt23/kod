@@ -245,3 +245,25 @@ fn the_example_configuration_parses_but_does_not_validate() {
     );
     assert!(error.contains("configured path is missing"), "{error}");
 }
+#[test]
+fn trigger_defaults_to_webhook_and_polling_is_bounded() {
+    use kod_host::config::Trigger;
+    let (dir, mut value) = fixture();
+    let config = load(&dir, &value).unwrap();
+    assert_eq!(config.github.trigger, Trigger::Webhook);
+    value["github"]["trigger"] = json!("poll");
+    let config = load(&dir, &value).unwrap();
+    assert_eq!(config.github.trigger, Trigger::Poll);
+    assert_eq!(config.github.poll_seconds, 20);
+    for seconds in [0, 4, 301] {
+        value["github"]["poll_seconds"] = json!(seconds);
+        let error = load(&dir, &value)
+            .err()
+            .expect("out-of-range poll_seconds accepted");
+        assert!(format!("{error:#}").contains("poll_seconds"), "{error:#}");
+    }
+    value["github"]["poll_seconds"] = json!(30);
+    load(&dir, &value).unwrap();
+    value["github"]["trigger"] = json!("push");
+    assert!(load(&dir, &value).is_err());
+}

@@ -3,8 +3,8 @@
 //! through a `Mapping`, so it exercises the mapping too.
 pub use crate::hmac_sha256;
 use crate::{
-    Delivery, Issue, Rework, ReworkKind, State, TaskEvent, Tracker, Webhook, contract::Sandbox,
-    mapping::Mapping,
+    Delivery, Issue, Polled, Rework, ReworkKind, State, TaskEvent, Tracker, Webhook,
+    contract::Sandbox, mapping::Mapping,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -56,6 +56,8 @@ struct Inner {
     prs: Vec<(String, String)>,
     members: HashSet<String>,
     created: u64,
+    /// Events a poll returns, in order; the cursor is an index into them.
+    polled: Vec<Delivery>,
 }
 
 pub struct FakeTracker {
@@ -71,6 +73,12 @@ impl FakeTracker {
             secret: secret.to_owned(),
             inner: Mutex::default(),
         }
+    }
+
+    /// Adds a task event for the next poll to return, as a real tracker
+    /// would record it.
+    pub fn record_event(&self, delivery: Delivery) {
+        self.lock().polled.push(delivery);
     }
 
     pub fn add_issue(&self, key: &str, issue: FakeIssue) {
@@ -215,6 +223,22 @@ impl Tracker for FakeTracker {
 
     fn is_team_member(&self, user: &str) -> Result<bool> {
         Ok(self.lock().members.contains(user))
+    }
+
+    fn poll(&self, cursor: Option<&str>) -> Result<Polled> {
+        let i = self.lock();
+        let from = match cursor {
+            None => i.polled.len(),
+            Some(c) => c
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n <= i.polled.len())
+                .context("fake: invalid poll cursor")?,
+        };
+        Ok(Polled {
+            deliveries: i.polled[from..].to_vec(),
+            cursor: i.polled.len().to_string(),
+        })
     }
 
     fn parse_webhook(&self, request: &Webhook) -> Result<Option<Delivery>> {
