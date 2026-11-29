@@ -126,6 +126,7 @@ fn marked_snapshot_and_staged_config_use_production_parsers() {
 fn documented_commands_are_recognized_by_the_binary() {
     for args in [
         vec!["check", "--help"],
+        vec!["init", "--help"],
         vec!["serve", "--help"],
         vec!["snapshot", "activate", "--help"],
         vec!["accept", "--help"],

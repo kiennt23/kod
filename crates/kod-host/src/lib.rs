@@ -3,6 +3,7 @@ pub mod artifacts;
 pub mod binding;
 pub mod config;
 pub mod deadlines;
+pub mod init;
 pub mod production;
 pub mod records;
 pub mod refresh;
