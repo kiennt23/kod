@@ -11,7 +11,8 @@ tracks the host's remaining limitations.
 ## Prepare the host
 
 Use a dedicated sandbox host with Docker, a separate gate host/daemon and
-separate caches. Follow the [host configuration](kod-host-runbook.md),
+separate caches. Create the GitHub Apps with [GitHub App setup](github-app-setup.md).
+Follow the [host configuration](kod-host-runbook.md),
 [GitHub App setup](tool-gateway-runbook.md), [tracker mapping](github-tracker-runbook.md)
 and [gate activation](gates-runbook.md). No acceptance command provisions
 an App, changes protection rules, merges a PR or enables auto-merge.
