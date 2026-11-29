@@ -25,7 +25,10 @@ click **Create GitHub App**. GitHub sends you back to the local page, and the
 wizard saves the App's private key (mode 0600) and its App ID. Then it shows the
 install link: choose **Only select repositories**, pick the repository, and
 click **Install**. The wizard then looks up the installation, repository and
-bot ids itself. Do step 4 (the guard ruleset) before `serve`.
+bot ids itself. If the repository has no ruleset yet, it offers to create the
+guard ruleset of step 4 with the [GitHub CLI](https://cli.github.com) signed in
+as you (`gh auth login` first): the App never gets the admin permission that
+takes. Answer no, or without `gh`, and it prints the command to run yourself.
 
 On a remote host the page is on the host's `127.0.0.1`. Forward the port it
 prints (`ssh -L PORT:127.0.0.1:PORT host`) and open it on your own machine. If
@@ -125,7 +128,21 @@ repositories** > the disposable repository > **Install**.
 ## 4. Protect the repository
 
 The host refuses to mint tokens unless the repository has a guard ruleset:
-everything except the agent's branches is protected.
+everything except the agent's branches is protected. `kod-host repo add` offers
+to create it when the repository has none. By hand with `gh`, as a repository
+admin:
+
+```sh
+gh api -X POST repos/OWNER/REPO/rulesets --input - --jq .id <<'EOF'
+{"name": "kod guard", "target": "branch", "enforcement": "active",
+ "bypass_actors": [],
+ "conditions": {"ref_name": {"include": ["~ALL"],
+   "exclude": ["refs/heads/agent/*", "refs/heads/agent/**/*"]}},
+ "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}]}
+EOF
+```
+
+Or in the browser:
 
 Repository **Settings** > **Rules** > **Rulesets** > **New branch ruleset**:
 
