@@ -11,6 +11,40 @@ Use a **disposable repository** (for example `kiennt23/kod-sandbox`), never
 acceptance creates and closes them. Create the repository first, with at
 least one commit on `main`.
 
+## 0. A public webhook URL with ngrok
+
+GitHub must reach one route on the host, `/webhook` on `networking.ingress_listen`
+(`127.0.0.1:3000` in the example config). Nothing else needs to be public: the
+model and tool gateways, sandbox and databases stay private. ngrok forwards a
+public HTTPS address to that one local port, so the host can sit behind NAT.
+
+1. Sign up at [ngrok.com](https://ngrok.com), install the agent
+   (`brew install ngrok` or the Linux package from the
+   [download page](https://ngrok.com/download)), and add your token:
+   `ngrok config add-authtoken <token from the dashboard>`.
+2. In the dashboard, claim your free **static domain** (Domains page), for
+   example `kod-steven.ngrok-free.app`. Use it: a random URL changes on every
+   restart, and the webhook URL is saved in the App.
+3. Start the tunnel to the ingress port:
+
+   ```sh
+   ngrok http --url=kod-steven.ngrok-free.app 3000
+   ```
+
+4. The App's webhook URL is then `https://kod-steven.ngrok-free.app/webhook`.
+
+ngrok must run whenever the host runs, or GitHub's deliveries fail (GitHub
+shows them under the App's **Advanced** > **Recent Deliveries**, and you can
+redeliver from there). To keep it up, run `ngrok service install --config
+~/.config/ngrok/ngrok.yml` with the tunnel defined in that file, or a systemd
+unit running the command above.
+
+The webhook secret still authenticates every delivery: the host rejects any
+request without a valid signature, so the public URL alone grants nothing. The
+ingress also serves `/command` (kill and resume), which needs the owner's or
+backup's signature, so it is equally safe to expose.
+Keep `ingress_listen` on `127.0.0.1` so only ngrok reaches it.
+
 ## 1. Create the App
 
 GitHub: your avatar > **Settings** > **Developer settings** > **GitHub Apps** >
@@ -23,7 +57,7 @@ settings).
 | Homepage URL | Any URL, e.g. the repository's. |
 | Callback URL, Setup URL, device flow | Leave empty and off. |
 | Webhook > Active | On. |
-| Webhook URL | `https://<public host>/webhook`, the public address of the host's `networking.ingress_listen` (through a reverse proxy or tunnel that terminates HTTPS). |
+| Webhook URL | `https://<public host>/webhook`: a public HTTPS address that forwards to the host's `networking.ingress_listen`. The host itself stays private; [step 0](#0-a-public-webhook-url-with-ngrok) sets this up with ngrok. |
 | Webhook secret | The contents of the host's `github.webhook_secret_file`. `kod-host init` can generate that file; paste its contents here. |
 | Where can this App be installed? | **Only on this account.** |
 
