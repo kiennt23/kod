@@ -6,7 +6,8 @@
 
 | Command | What it does |
 | --- | --- |
-| `kod-host init --config <file>` | Asks for each value, writes the configuration and checks it. Run again to edit an existing file. See below. |
+| `kod-host init --config <file>` | Sets up the host: a few questions, working defaults for the rest, then a check. `--advanced` shows every value. See below. |
+| `kod-host repo add --config <file>` | Connects the GitHub repository; its ids are looked up with the App key. |
 | `kod-host check --config <file>` | Loads and validates the configuration. Prints `configuration valid` or stops with the reason. Touches no network. |
 | `kod-host serve --config <file>` | Runs the host until SIGINT or SIGTERM. |
 | `kod-host snapshot activate --config <file> --manifest <candidate>` | Replaces the approved-document manifest, see below. |
@@ -17,17 +18,21 @@ The quickest way to a working file is the wizard. Run it on the machine that wil
 
 ```sh
 kod-host init --config /srv/kod/connected.json
+kod-host repo add --config /srv/kod/connected.json   # now or later
 ```
 
-It asks for each value in turn, with a sentence on what the value is, where to find it (for GitHub ids, the `gh` command that prints it) and a default in brackets that Enter accepts. Each answer is checked as you type it. File locations come from one base directory (by default the config file's own directory), so you answer one question instead of fifteen, and can still change any of them. Nothing is written until you confirm the summary. Then it:
+`init` asks only what has no safe default:
 
-1. writes the file, mode 0600 (an existing file is kept as `<file>.bak`);
-2. offers to create the missing directories with mode 0700 and to tighten private ones that are too open;
-3. offers to create the files it can make itself: random webhook secret and owner/backup command keys, `dispatcher.json` from the owner and backup logins you gave, `prices.json` from the prices you gave, and the default tracker mapping;
-4. lists what you still have to supply (App private key, model key, policy, approved snapshot, acceptance files), with the command that makes each;
-5. runs the same validation as `kod-host check`.
+1. the model: Anthropic API or another endpoint that serves the Messages API, then a model from a short list (prices are filled in);
+2. the API key, pasted without echo (or Enter to add it later);
+3. the sandbox image digest (found with `docker` when the image is built; Enter to add it later);
+4. whether to connect a repository now.
 
-Run it again on the same file to change answers: every current value becomes the default. The acceptance section is optional and only asked for when you want it. The wizard does not write the acceptance authorization record; that stays the owner's decision.
+Everything else gets a working default: every file under the config file's directory, per-run limits of 200 requests, 2,000,000 tokens and $10, local listeners, sandbox sizes. It shows a short summary, writes the file (mode 0600, an existing file kept as `<file>.bak`), creates the directories (mode 0700) and the files it can make itself (random webhook secret and command keys, `prices.json`, the default policy and tracker mapping), lists what you still have to supply, and runs the same validation as `kod-host check`.
+
+`repo add` asks for the repository, the App ID and the `.pem` you downloaded from the App's settings, and your GitHub login. With your yes it reads the rest from GitHub with the App key (installation, repository id, base branch, guard ruleset, bot user), through a read-only token for that one repository that it revokes right after. Anything it cannot find is asked instead, with where to find it. It copies the key in and writes `dispatcher.json`. The host serves one repository; `repo add` on a connected host asks before replacing it.
+
+Run `init` again at any time: it keeps every value and asks only for what is still missing. `kod-host init --advanced` walks through every value with its current default, including the optional acceptance section. The wizard never writes the acceptance authorization record; that stays the owner's decision.
 
 To fill the file in by hand instead, copy `config/connected.example.json`. The file is strict: unknown fields are refused, image references must be exact `sha256` digests, and the placeholder values (`REQUIRED OWNER VALUE`, `0`) are meant to be replaced; `kod-host check` is the authority on what is accepted. Run `kod-host check` after every edit.
 
@@ -108,5 +113,5 @@ Nothing below can be done without the owner's credentials. It is not claimed as 
 1. Create and install the GitHub App for the product and tracker repositories; fill `github.*` ids and key files.
 2. Provide the model key, `prices.json`, endpoint name, model ids and budgets.
 3. Provide image digests and the sandbox network.
-4. Run `kod-host init` (or edit the file and run `kod-host check`), then a live `serve` against a real ticket.
+4. Run `kod-host init` and `kod-host repo add` (or edit the file and run `kod-host check`), then a live `serve` against a real ticket.
 5. Sub-plan 6b-c acceptance: a real ticket from webhook to sandboxed kod-loop run to draft PR with the story ID and agent trailers, conformance items 2, 4 and 7 with kod-loop, and the kill switch drill on live runs.

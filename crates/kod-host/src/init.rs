@@ -1,11 +1,12 @@
-//! `kod-host init`: an interactive walk through the connected host configuration.
+//! `kod-host init` and `kod-host repo add`: set up the connected host configuration.
 //!
-//! The wizard asks for each value with a short explanation and a default, checks each answer
-//! as it is typed, writes the file (mode 0600), offers to create the directories and the files
-//! it can make itself (generated keys, `dispatcher.json`, `prices.json`, the default mapping),
-//! lists what the owner still has to supply, and ends with the same validation as
-//! `kod-host check`. Run against an existing file, it edits it: every current value is the
-//! default, so pressing Enter keeps it.
+//! The quick path (the default) asks only what has no safe default: the model, its API key, the
+//! sandbox image and, if wanted now, the GitHub repository. Everything else (file locations,
+//! limits, listeners, sandbox sizes) gets a working default, and generated files (keys,
+//! `dispatcher.json`, `prices.json`, the default policy and mapping) are created. The repository's
+//! ids are looked up on GitHub with the App key instead of being typed in. `--advanced` walks
+//! through every value with its default shown. Run again on an existing file, init keeps every
+//! value and asks only for what is still missing.
 use crate::config::{FsConfig, strict_json};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -16,9 +17,67 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
 };
+pub mod lookup;
 
 const EXAMPLE: &str = include_str!("../../../config/connected.example.json");
 const MAPPING: &str = include_str!("../../../registry/trackers/github.json");
+pub const GITHUB_API: &str = "https://api.github.com";
+const IMAGE_PLACEHOLDER: &str = "REQUIRED OWNER DIGEST";
+/// The repository's default policy, installed when the policy directory is empty.
+const POLICY: &[(&str, &str)] = &[
+    ("agent.rego", include_str!("../../../policy/agent.rego")),
+    (
+        "compliance.json",
+        include_str!("../../../policy/compliance.json"),
+    ),
+    (
+        "compliance.rego",
+        include_str!("../../../policy/compliance.rego"),
+    ),
+    (
+        "delegation.json",
+        include_str!("../../../policy/delegation.json"),
+    ),
+    (
+        "delegation.rego",
+        include_str!("../../../policy/delegation.rego"),
+    ),
+    ("humans.rego", include_str!("../../../policy/humans.rego")),
+    ("kod.rego", include_str!("../../../policy/kod.rego")),
+    ("people.json", include_str!("../../../policy/people.json")),
+    ("publish.json", include_str!("../../../policy/publish.json")),
+    ("routing.json", include_str!("../../../policy/routing.json")),
+    (
+        "subscription.json",
+        include_str!("../../../policy/subscription.json"),
+    ),
+    ("teams.json", include_str!("../../../policy/teams.json")),
+];
+
+/// The models offered for the Anthropic API, newest first, with prices in micro-USD per million
+/// tokens (input, output, cache write, cache read) as listed by Anthropic in November 2026.
+const ANTHROPIC_MODELS: &[(&str, &str, [u64; 4])] = &[
+    (
+        "claude-opus-5-5",
+        "Claude Opus 5.5: the default, strongest for coding agents",
+        [4_000_000, 20_000_000, 5_000_000, 200_000],
+    ),
+    (
+        "claude-sonnet-5-5",
+        "Claude Sonnet 5.5: faster and cheaper",
+        [2_000_000, 10_000_000, 2_500_000, 100_000],
+    ),
+    (
+        "claude-haiku-5-5",
+        "Claude Haiku 5.5: cheapest, for simple tasks",
+        [100_000, 500_000, 125_000, 10_000],
+    ),
+    (
+        "claude-fable-5-2",
+        "Claude Fable 5.2: most capable, highest price",
+        [8_000_000, 40_000_000, 10_000_000, 200_000],
+    ),
+];
 
 /// Every file location in the config: JSON pointer, default place under the base directory, and
 /// what the file is.
@@ -36,7 +95,7 @@ const LOCATIONS: &[(&str, &str, &str)] = &[
     (
         "/paths/policy_dir",
         "policy",
-        "Policy directory (*.rego, *.json). Copy the repository's policy/ here.",
+        "Policy directory (*.rego, *.json). The wizard installs the default policy.",
     ),
     (
         "/paths/run_root",
@@ -66,27 +125,27 @@ const LOCATIONS: &[(&str, &str, &str)] = &[
     (
         "/dispatcher_config",
         "dispatcher.json",
-        "Dispatcher config: repository, owner and backup logins. The wizard can write it.",
+        "Dispatcher config: repository, owner and backup logins. The wizard writes it.",
     ),
     (
         "/github/app/private_key",
         "secrets/app.pem",
-        "The GitHub App's private key (.pem from the App settings), mode 0600.",
+        "The GitHub App's private key, mode 0600. The wizard copies it in.",
     ),
     (
         "/github/mapping",
         "github.json",
-        "Tracker label mapping. The wizard can install the default one.",
+        "Tracker label mapping. The wizard installs the default one.",
     ),
     (
         "/github/webhook_secret_file",
         "secrets/webhook",
-        "Webhook secret shared with the GitHub App. The wizard can generate it.",
+        "Webhook secret shared with the GitHub App. The wizard generates it.",
     ),
     (
         "/github/owner_key_file",
         "secrets/owner",
-        "Owner key for signed kill/resume commands. The wizard can generate it.",
+        "Owner key for signed kill/resume commands. The wizard generates it.",
     ),
     (
         "/model/api_key_file",
@@ -96,26 +155,88 @@ const LOCATIONS: &[(&str, &str, &str)] = &[
     (
         "/model/prices",
         "prices.json",
-        "Model prices (micro-USD per million tokens). The wizard can write it.",
+        "Model prices (micro-USD per million tokens). The wizard writes it.",
     ),
 ];
 
-/// What the wizard offers to create after the config is written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Ask only what has no safe default.
+    Quick,
+    /// Show every value with its default.
+    Advanced,
+}
+
+/// How a wizard run talks to the world.
+pub struct Options {
+    pub mode: Mode,
+    /// GitHub's API root; tests point it at a local fixture.
+    pub api: String,
+    /// Whether input is a terminal, so pasted keys can be read without echo.
+    pub terminal: bool,
+}
+impl Options {
+    pub fn new(mode: Mode) -> Self {
+        Options {
+            mode,
+            api: GITHUB_API.into(),
+            terminal: false,
+        }
+    }
+}
+
+/// What the wizard creates after the config is written.
 #[derive(Default)]
 struct Plan {
     dispatcher: Option<Value>,
     prices: Option<Value>,
+    /// The downloaded App key, copied to `github.app.private_key`.
+    app_key: Option<PathBuf>,
+    model_key: Option<Vec<u8>>,
 }
 
 struct Wizard<R, W> {
     input: R,
     out: W,
+    /// Take a valid default without asking.
+    quiet: bool,
+    options: Options,
 }
 
-/// Runs the wizard for `target`. Returns whether the written file passed `kod-host check`.
-pub fn run<R: BufRead, W: Write>(target: &Path, input: R, out: W) -> Result<bool> {
+/// `kod-host init`. Returns whether the written file passed `kod-host check`.
+pub fn run<R: BufRead, W: Write>(
+    target: &Path,
+    input: R,
+    out: W,
+    options: Options,
+) -> Result<bool> {
     let target = std::path::absolute(target)?;
-    Wizard { input, out }.main(&target)
+    let quiet = options.mode == Mode::Quick;
+    Wizard {
+        input,
+        out,
+        quiet,
+        options,
+    }
+    .init(&target)
+}
+
+/// `kod-host repo add`: connect (or replace) the GitHub repository in an existing config.
+pub fn repo_add<R: BufRead, W: Write>(
+    target: &Path,
+    input: R,
+    out: W,
+    options: Options,
+) -> Result<bool> {
+    let target = std::path::absolute(target)?;
+    let quiet = options.mode == Mode::Quick;
+    Wizard {
+        input,
+        out,
+        quiet,
+        options,
+    }
+    .repo_add(&target)
 }
 
 type Check<T> = Box<dyn Fn(&str) -> std::result::Result<T, String>>;
@@ -127,7 +248,10 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     }
     fn section(&mut self, title: &str, intro: &str) -> Result<()> {
         self.say(format!("\n== {title} =="))?;
-        self.say(intro)
+        if !intro.is_empty() {
+            self.say(intro)?;
+        }
+        Ok(())
     }
     fn line(&mut self) -> Result<String> {
         self.out.flush()?;
@@ -151,7 +275,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         }
         Ok(())
     }
-    /// A required value. Enter takes the default when there is one.
+    /// A required value. Enter takes the default; in quick mode a valid default is taken unasked.
     fn ask<T>(
         &mut self,
         key: &str,
@@ -159,6 +283,13 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         default: Option<String>,
         check: Check<T>,
     ) -> Result<T> {
+        if let Some(v) = default
+            .as_deref()
+            .filter(|d| self.quiet && !d.is_empty())
+            .and_then(|d| check(d).ok())
+        {
+            return Ok(v);
+        }
         self.header(key, help)?;
         loop {
             self.prompt(default.as_deref())?;
@@ -176,8 +307,21 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             }
         }
     }
-    /// An optional value: Enter keeps the default, `-` clears it.
+    /// An optional value: Enter keeps the default, `-` clears it. Quick mode takes the default.
     fn ask_optional<T>(
+        &mut self,
+        key: &str,
+        help: &str,
+        default: Option<String>,
+        check: Check<T>,
+    ) -> Result<Option<T>> {
+        if self.quiet {
+            return Ok(default.as_deref().and_then(|d| check(d).ok()));
+        }
+        self.ask_later(key, help, default, check)
+    }
+    /// Always asks; Enter with nothing shown, or `-`, means "later".
+    fn ask_later<T>(
         &mut self,
         key: &str,
         help: &str,
@@ -186,7 +330,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     ) -> Result<Option<T>> {
         self.header(
             key,
-            &format!("{help}\n(Optional. Enter keeps what is shown; - for none.)"),
+            &format!("{help}\n(Enter keeps what is shown; - for none or later.)"),
         )?;
         loop {
             self.prompt(default.as_deref())?;
@@ -203,7 +347,14 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             }
         }
     }
+    /// A yes/no question. Quick mode takes the default; `ask_yes` always asks.
     fn confirm(&mut self, question: &str, default: bool) -> Result<bool> {
+        if self.quiet {
+            return Ok(default);
+        }
+        self.ask_yes(question, default)
+    }
+    fn ask_yes(&mut self, question: &str, default: bool) -> Result<bool> {
         loop {
             write!(
                 self.out,
@@ -218,60 +369,158 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             }
         }
     }
+    /// Picks one of `choices` by number; Enter takes the first.
+    fn choose(&mut self, key: &str, choices: &[String]) -> Result<usize> {
+        writeln!(self.out, "\n{key}")?;
+        for (i, c) in choices.iter().enumerate() {
+            writeln!(self.out, "  {}) {c}", i + 1)?;
+        }
+        loop {
+            write!(self.out, "  [1] > ")?;
+            let answer = self.line()?;
+            if answer.is_empty() {
+                return Ok(0);
+            }
+            match answer.parse::<usize>() {
+                Ok(n) if (1..=choices.len()).contains(&n) => return Ok(n - 1),
+                _ => self.say(format!("  ! Pick a number from 1 to {}.", choices.len()))?,
+            }
+        }
+    }
+    /// Reads a pasted secret, without echo on a terminal. Empty means "later".
+    fn secret(&mut self, key: &str, help: &str) -> Result<Option<Vec<u8>>> {
+        self.header(key, help)?;
+        write!(self.out, "  > ")?;
+        self.out.flush()?;
+        let echo = self.options.terminal.then(echo_off);
+        let answer = self.line();
+        if let Some(Some(saved)) = echo {
+            restore_echo(&saved);
+            writeln!(self.out)?;
+        }
+        let answer = answer?;
+        Ok((!answer.is_empty()).then(|| answer.into_bytes()))
+    }
 
-    fn main(&mut self, target: &Path) -> Result<bool> {
-        let existing = match std::fs::read(target) {
-            Ok(bytes) => Some(strict_json::<Value>(&bytes).with_context(|| {
+    fn read_existing(target: &Path) -> Result<Option<Value>> {
+        match std::fs::read(target) {
+            Ok(bytes) => Ok(Some(strict_json::<Value>(&bytes).with_context(|| {
                 format!(
                     "{} is not valid JSON; fix it or move it aside first",
                     target.display()
                 )
-            })?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e).context(format!("cannot read {}", target.display())),
-        };
-        self.say("kod-host init: set up the connected host configuration.")?;
-        self.say(format!("File: {}", target.display()))?;
-        if existing.is_some() {
-            self.say(
-                "The file exists, so its values are the defaults: press Enter to keep each one.",
-            )?;
-        } else {
-            self.say("Press Enter to take the default shown in [brackets].")?;
+            })?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).context(format!("cannot read {}", target.display())),
         }
-        self.say("Nothing is written until you confirm at the end; Ctrl-C quits.")?;
-        self.say("Run this on the machine that will run `kod-host serve`: it checks files there.")?;
+    }
+
+    fn init(&mut self, target: &Path) -> Result<bool> {
+        let existing = Self::read_existing(target)?;
+        let advanced = self.options.mode == Mode::Advanced;
+        self.say("kod-host init: set up this host.")?;
+        self.say(format!("Config file: {}", target.display()))?;
+        match (&existing, advanced) {
+            (Some(_), false) => self.say("The file exists: its values are kept, and only what is still missing is asked.")?,
+            (Some(_), true) => self.say("The file exists: its values are the defaults; press Enter to keep each one.")?,
+            (None, false) => self.say("Only a few questions; everything else gets a working default you can change later\nwith `kod-host init --advanced`. Nothing is written until you confirm.")?,
+            (None, true) => self.say("Every value is shown with its default; press Enter to take it. Nothing is written\nuntil you confirm at the end.")?,
+        }
         self.ensure_parent(target)?;
         let editing = existing.is_some();
-        let d = match existing {
-            Some(v) => v,
-            None => serde_json::from_str(EXAMPLE)?,
-        };
+        let d = existing.unwrap_or(serde_json::from_str(EXAMPLE)?);
         let mut c = json!({});
         let mut plan = Plan::default();
         self.locations(&d, &mut c, editing, target)?;
-        let operators = self.github(&d, &mut c, &mut plan)?;
         self.model(&d, &mut c, &mut plan)?;
         self.networking(&d, &mut c)?;
         self.sandbox(&d, &mut c)?;
-        self.acceptance(&d, &mut c, &operators)?;
+        let connected = number(&d, "/github/product/repository_id").is_some();
+        let github_files: Vec<(&str, Value)> = [
+            "/github/app/private_key",
+            "/github/mapping",
+            "/github/webhook_secret_file",
+            "/github/owner_key_file",
+        ]
+        .into_iter()
+        .map(|p| (p, c.pointer(p).cloned().unwrap_or(Value::Null)))
+        .collect();
+        let connect = if connected {
+            advanced
+        } else {
+            self.section(
+                "GitHub repository",
+                "kod opens pull requests through a GitHub App installed on your repository.",
+            )?;
+            self.ask_yes(
+                "Connect a repository now? (You can also do it later with `kod-host repo add`.)",
+                true,
+            )?
+        };
+        if connect {
+            self.github(&d, &mut c, &mut plan)?;
+        } else {
+            // Keep what is there (or the example's placeholders), with this run's file locations.
+            put(&mut c, "/github", d["github"].clone());
+            for (p, v) in github_files {
+                put(&mut c, p, v);
+            }
+        }
+        if advanced {
+            let operators = operators(&c, &plan);
+            self.acceptance(&d, &mut c, &operators)?;
+        } else if d.get("acceptance").is_some_and(|a| !a.is_null()) {
+            put(&mut c, "/acceptance", d["acceptance"].clone());
+        }
+        self.finish(target, &c, &plan)
+    }
 
-        // The wizard's own output must parse as the host's configuration.
-        let text = serde_json::to_string_pretty(&c)? + "\n";
+    fn repo_add(&mut self, target: &Path) -> Result<bool> {
+        let Some(d) = Self::read_existing(target)? else {
+            bail!(
+                "{} does not exist yet: run `kod-host init --config {0}` first",
+                target.display()
+            );
+        };
+        self.say("kod-host repo add: connect the GitHub repository this host works on.")?;
+        if let Some(old) = text(&d, "/github/product/repo")
+            .filter(|_| number(&d, "/github/product/repository_id").is_some())
+        {
+            self.say(format!(
+                "This host serves one repository, and {old} is connected now."
+            ))?;
+            if !self.ask_yes(&format!("Replace {old}?"), false)? {
+                self.say("Nothing was changed.")?;
+                return Ok(false);
+            }
+        }
+        let mut c = d.clone();
+        let mut plan = Plan::default();
+        self.github(&d, &mut c, &mut plan)?;
+        self.finish(target, &c, &plan)
+    }
+
+    /// Review, write, create the supporting files, list what is left, then check.
+    fn finish(&mut self, target: &Path, c: &Value, plan: &Plan) -> Result<bool> {
+        let text = serde_json::to_string_pretty(c)? + "\n";
         strict_json::<FsConfig>(text.as_bytes())
             .context("internal error: wizard built an unparsable config")?;
         self.say("\n== Review ==")?;
-        self.say(&text)?;
-        if !self.confirm(&format!("Write this to {}?", target.display()), true)? {
+        if self.options.mode == Mode::Advanced {
+            self.say(&text)?;
+        } else {
+            self.summary(c, plan)?;
+        }
+        if !self.ask_yes(&format!("Write this to {}?", target.display()), true)? {
             self.say("Nothing was written.")?;
             return Ok(false);
         }
         write_config(target, text.as_bytes())?;
         self.say(format!("Wrote {} (mode 0600).", target.display()))?;
-        self.directories(&c)?;
-        let generated = self.generate(&c, &plan)?;
-        self.missing(&c)?;
-        for note in generated {
+        self.directories(c)?;
+        let notes = self.generate(c, plan)?;
+        let todo = self.missing(c)?;
+        for note in notes {
             self.say(note)?;
         }
         self.say("\n== kod-host check ==")?;
@@ -281,14 +530,89 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 Ok(true)
             }
             Err(e) => {
-                self.say(format!("not valid yet: {e:#}"))?;
-                self.say(format!(
-                    "Fix the items above, then run `kod-host check --config {0}`, or run `kod-host init --config {0}` again to change answers.",
-                    target.display()
-                ))?;
+                let config = target.display();
+                if number(c, "/github/product/repository_id").is_none() {
+                    self.say(format!("Not ready yet: no repository is connected. Next: kod-host repo add --config {config}"))?;
+                } else if !digest_ok(c) {
+                    self.say(format!("Not ready yet: the sandbox image is not set. Build it, then run kod-host init --config {config} again."))?;
+                } else if todo {
+                    self.say(format!("Not ready yet ({e:#}). Supply the items above, then run kod-host check --config {config}."))?;
+                } else {
+                    self.say(format!("not valid yet: {e:#}\nFix it, then run kod-host check --config {config}, or kod-host init --advanced --config {config} to change answers."))?;
+                }
                 Ok(false)
             }
         }
+    }
+
+    fn summary(&mut self, c: &Value, plan: &Plan) -> Result<()> {
+        let base = path(c, "/paths/dispatcher_db")
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
+        let key = if plan.model_key.is_some()
+            || path(c, "/model/api_key_file").is_some_and(|p| p.exists())
+        {
+            "key saved"
+        } else {
+            "key to add later"
+        };
+        let image = c["sandbox"]["agent_image"].as_str().unwrap_or_default();
+        let repo = if number(c, "/github/product/repository_id").is_some() {
+            format!(
+                "{} (App {}, installation {})",
+                c["github"]["product"]["repo"].as_str().unwrap_or_default(),
+                c["github"]["app"]["app_id"],
+                c["github"]["product"]["installation_id"]
+            )
+        } else {
+            "not connected yet".into()
+        };
+        let m = &c["model"];
+        let cost = m["run_max_cost_micro_usd"].as_u64().unwrap_or(0) as f64 / 1e6;
+        for (label, value) in [
+            ("Files", format!("under {}", base.display())),
+            (
+                "Model",
+                format!(
+                    "{} at {} ({key})",
+                    m["selected_model"].as_str().unwrap_or_default(),
+                    m["upstream"].as_str().unwrap_or_default()
+                ),
+            ),
+            (
+                "Sandbox image",
+                if digest_ok(c) {
+                    image.to_string()
+                } else {
+                    "not set yet".into()
+                },
+            ),
+            ("Repository", repo),
+            (
+                "Per-run limits",
+                format!(
+                    "{} model requests, {} tokens, ${cost:.2}",
+                    m["max_requests"], m["run_max_tokens"]
+                ),
+            ),
+            (
+                "Listeners",
+                format!(
+                    "webhooks {}, sandbox gateway {}",
+                    c["networking"]["ingress_listen"]
+                        .as_str()
+                        .unwrap_or_default(),
+                    c["networking"]["gateway_listen"]
+                        .as_str()
+                        .unwrap_or_default()
+                ),
+            ),
+        ] {
+            self.say(format!("  {label:<15} {value}"))?;
+        }
+        self.say(
+            "  Everything else uses defaults; `kod-host init --advanced` shows and changes them.",
+        )
     }
 
     /// The config's own directory must exist before the questions, so answers are never lost.
@@ -297,7 +621,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         if parent.exists() {
             return Ok(());
         }
-        if !self.confirm(
+        if !self.ask_yes(
             &format!(
                 "{} does not exist. Create it (mode 0700)?",
                 parent.display()
@@ -316,10 +640,12 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     }
 
     fn locations(&mut self, d: &Value, c: &mut Value, editing: bool, target: &Path) -> Result<()> {
-        self.section(
-            "File locations",
-            "kod keeps its databases, secrets and supporting files in one directory tree.\nSecrets are files: the config holds their paths, never their values.",
-        )?;
+        if !self.quiet {
+            self.section(
+                "File locations",
+                "kod keeps its databases, secrets and supporting files in one directory tree.\nSecrets are files: the config holds their paths, never their values.",
+            )?;
+        }
         let current: Option<Vec<String>> = LOCATIONS.iter().map(|(p, _, _)| text(d, p)).collect();
         let proposed: Vec<String> = if let Some(current) = current.filter(|_| editing) {
             current
@@ -335,9 +661,11 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 .map(|(_, leaf, _)| Path::new(&base).join(leaf).display().to_string())
                 .collect()
         };
-        self.say("")?;
-        for ((pointer, _, _), path) in LOCATIONS.iter().zip(&proposed) {
-            self.say(format!("  {:<28} {path}", key(pointer)))?;
+        if !self.quiet {
+            self.say("")?;
+            for ((pointer, _, _), path) in LOCATIONS.iter().zip(&proposed) {
+                self.say(format!("  {:<28} {path}", key(pointer)))?;
+            }
         }
         let keep = self.confirm("Use these locations?", true)?;
         for ((pointer, _, help), path) in LOCATIONS.iter().zip(proposed) {
@@ -351,144 +679,172 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         Ok(())
     }
 
-    /// Returns the owner and backup logins.
-    fn github(&mut self, d: &Value, c: &mut Value, plan: &mut Plan) -> Result<Vec<String>> {
-        self.section(
-            "GitHub",
-            "kod works through a GitHub App installed on the product repository (and the tracker, if it is a\ndifferent one). The tool gateway runbook explains the App; `gh` commands below read the ids.",
-        )?;
-        let repo: String = self.ask(
-            "github.product.repo",
-            "The repository kod opens pull requests in, as owner/name.",
-            text(d, "/github/product/repo"),
-            Box::new(repo),
-        )?;
-        let repository_id = self.ask(
-            "github.product.repository_id",
-            &format!("Its numeric id: gh api repos/{repo} --jq .id"),
-            number(d, "/github/product/repository_id"),
-            Box::new(positive),
-        )?;
-        let app_id = self.ask(
-            "github.app.app_id",
-            "The App's \"App ID\", shown at the top of the App's settings page.",
-            number(d, "/github/app/app_id"),
-            Box::new(positive),
-        )?;
-        let installation_id = self.ask(
-            "github.product.installation_id",
-            "The App installation on that repository: open Settings > Applications (or the org's Settings >\nGitHub Apps), click Configure next to the App; the number at the end of the URL.",
-            number(d, "/github/product/installation_id"),
-            Box::new(positive),
-        )?;
-        let base_branch: String = self.ask(
-            "github.product.base_branch",
-            "The branch pull requests target.",
-            text(d, "/github/product/base_branch").or(Some("main".into())),
-            Box::new(nonempty),
-        )?;
-        let guard = self.ask(
-            "github.product.guard_ruleset_id",
-            &format!(
-                "The repository ruleset that protects every branch except agent/* (tool gateway runbook).\nList them: gh api repos/{repo}/rulesets --jq '.[] | \"\\(.id) \\(.name)\"'"
-            ),
-            number(d, "/github/product/guard_ruleset_id"),
-            Box::new(positive),
-        )?;
-        let bot = self.ask(
-            "github.product.bot_user_id",
-            "The App's bot user id: gh api 'users/APP-SLUG[bot]' --jq .id  (APP-SLUG is the App's URL name)",
-            number(d, "/github/product/bot_user_id"),
-            Box::new(positive),
-        )?;
-        let tracker: String = self.ask(
-            "github.tracker.repo",
-            "The repository whose issues are the tickets. Often the same as the product repository.",
-            text(d, "/github/tracker/repo").or(Some(repo.clone())),
-            Box::new(self::repo),
-        )?;
-        let same = tracker == repo;
-        let tracker_repository_id = self.ask(
-            "github.tracker_repository_id",
-            &format!("The tracker repository's numeric id: gh api repos/{tracker} --jq .id"),
-            number(d, "/github/tracker_repository_id").or(same.then(|| repository_id.to_string())),
-            Box::new(positive),
-        )?;
-        let tracker_installation_id = self.ask(
-            "github.tracker_installation_id",
-            "The App installation id on the tracker repository (same place as above).",
-            number(d, "/github/tracker_installation_id").or(Some(installation_id.to_string())),
-            Box::new(positive),
-        )?;
-        let author = self.ask(
-            "github.tracker.comment_author_id",
-            "The user id status comments are posted as: the App's bot user id.",
-            number(d, "/github/tracker/comment_author_id").or(Some(bot.to_string())),
-            Box::new(positive),
-        )?;
-        let agent_name: String = self.ask(
-            "github.agent_name",
-            "The git author name on the agent's commits.",
-            text(d, "/github/agent_name").or(Some("kod-agent".into())),
-            Box::new(single_line),
-        )?;
-        let agent_email: String = self.ask(
-            "github.agent_email",
-            &format!(
-                "The git author email on the agent's commits. To have GitHub show the App as author:\n{bot}+APP-SLUG[bot]@users.noreply.github.com"
-            ),
-            text(d, "/github/agent_email"),
-            Box::new(email),
-        )?;
-
-        // Owner and backup live in dispatcher.json; the backup needs its own key file.
+    /// Owner and backup, from dispatcher.json or asked. Returns them and plans dispatcher.json.
+    fn operators(
+        &mut self,
+        c: &Value,
+        plan: &mut Plan,
+        repo: &str,
+    ) -> Result<(String, Option<String>)> {
         let dispatcher_path = PathBuf::from(text(c, "/dispatcher_config").unwrap_or_default());
         let parsed = std::fs::read_to_string(&dispatcher_path)
             .ok()
             .and_then(|t| kod_dispatcher::config::Config::parse(&t).ok());
-        let (owner, backup) = match parsed {
-            Some(dc) => {
-                self.say(format!(
-                    "\nOwner and backup come from {}: owner {}, backup {}.",
-                    dispatcher_path.display(),
-                    dc.owner,
-                    dc.backup.as_deref().unwrap_or("none")
-                ))?;
-                if dc.repo != repo
-                    && self.confirm(
-                        &format!(
-                            "It names repository {}, but product.repo is {repo}. Update it?",
-                            dc.repo
-                        ),
-                        true,
-                    )?
-                {
-                    plan.dispatcher =
-                        Some(json!({"repo": repo, "owner": dc.owner, "backup": dc.backup}));
-                }
-                (dc.owner, dc.backup)
+        if let Some(dc) = parsed {
+            if dc.repo != repo {
+                plan.dispatcher =
+                    Some(json!({"repo": repo, "owner": dc.owner, "backup": dc.backup}));
             }
-            None => {
-                self.say(format!(
-                    "\n{} does not exist yet; the wizard will write it from your answers.",
-                    dispatcher_path.display()
-                ))?;
-                let owner: String = self.ask(
-                    "owner (dispatcher.json)",
-                    "The GitHub login of the harness owner: the person who can kill and resume the host.",
-                    None,
-                    Box::new(login),
-                )?;
-                let backup: Option<String> = self.ask_optional(
-                    "backup (dispatcher.json)",
-                    "The GitHub login of a backup operator.",
-                    None,
-                    Box::new(login),
-                )?;
-                plan.dispatcher = Some(json!({"repo": repo, "owner": owner, "backup": backup}));
-                (owner, backup)
-            }
+            return Ok((dc.owner, dc.backup));
+        }
+        let repo_owner = repo.split_once('/').map(|(o, _)| o.to_string());
+        let quiet = std::mem::replace(&mut self.quiet, false);
+        let owner: String = self.ask(
+            "Your GitHub login (the owner)",
+            "The person who controls this host: can kill and resume it, and approves its work.",
+            repo_owner,
+            Box::new(login),
+        )?;
+        self.quiet = quiet;
+        let backup: Option<String> = self.ask_optional(
+            "Backup operator's GitHub login",
+            "Someone who can also kill and resume the host.",
+            None,
+            Box::new(login),
+        )?;
+        plan.dispatcher = Some(json!({"repo": repo, "owner": owner, "backup": backup}));
+        Ok((owner, backup))
+    }
+
+    fn github(&mut self, d: &Value, c: &mut Value, plan: &mut Plan) -> Result<()> {
+        self.section(
+            "GitHub repository",
+            "kod opens pull requests through a GitHub App installed on the repository. If you have no App yet,\nsee docs/tool-gateway-runbook.md. You need the App ID and a private key (.pem) from the App's settings.",
+        )?;
+        let quiet = std::mem::replace(&mut self.quiet, false);
+        let repo: String = self.ask(
+            "Repository",
+            "The repository kod works on, as owner/name.",
+            text(d, "/github/product/repo"),
+            Box::new(repo),
+        )?;
+        let app_id: u64 = self.ask(
+            "App ID",
+            "Shown at the top of the App's settings page on GitHub.",
+            number(d, "/github/app/app_id"),
+            Box::new(positive),
+        )?;
+        let dest = path(c, "/github/app/private_key").unwrap_or_default();
+        let key = if dest.exists() {
+            dest.clone()
+        } else {
+            let source: String = self.ask(
+                "App private key",
+                &format!(
+                    "The .pem file you downloaded from the App's settings. It is copied to {}.",
+                    dest.display()
+                ),
+                None,
+                Box::new(|s| {
+                    let p = expand_home(s);
+                    if p.is_file() {
+                        Ok(p.display().to_string())
+                    } else {
+                        Err(format!("no file at {}", p.display()))
+                    }
+                }),
+            )?;
+            plan.app_key = Some(PathBuf::from(&source));
+            PathBuf::from(source)
         };
+        let found = self.look_up(app_id, &key, &repo)?;
+        self.quiet = quiet;
+
+        let installation_id = self.ask(
+            "Installation id",
+            "The App installation on the repository: on GitHub, Settings > Applications (or the org's Settings >\nGitHub Apps), Configure next to the App; the number at the end of the URL.",
+            found.installation_id.map(|n| n.to_string()).or(number(d, "/github/product/installation_id")),
+            Box::new(positive),
+        )?;
+        let repository_id = self.ask(
+            "Repository id",
+            &format!("The numeric id: gh api repos/{repo} --jq .id"),
+            found
+                .repository_id
+                .map(|n| n.to_string())
+                .or(number(d, "/github/product/repository_id")),
+            Box::new(positive),
+        )?;
+        let base_branch: String = self.ask(
+            "Base branch",
+            "The branch pull requests target.",
+            found
+                .default_branch
+                .clone()
+                .or(text(d, "/github/product/base_branch"))
+                .or(Some("main".into())),
+            Box::new(nonempty),
+        )?;
+        let guard = self.guard(d, &repo, &found)?;
+        let bot = self.ask(
+            "App bot user id",
+            "gh api 'users/APP-SLUG[bot]' --jq .id  (APP-SLUG is the App's name in its URL)",
+            found
+                .bot_user_id
+                .map(|n| n.to_string())
+                .or(number(d, "/github/product/bot_user_id")),
+            Box::new(positive),
+        )?;
+        let same = self.confirm(
+            &format!("Are tickets filed as issues in {repo} too?"),
+            text(d, "/github/tracker/repo").is_none_or(|t| t == repo),
+        )?;
+        let (tracker, tracker_repository_id, tracker_installation_id) = if same {
+            (repo.clone(), repository_id, installation_id)
+        } else {
+            let quiet = std::mem::replace(&mut self.quiet, false);
+            let tracker: String = self.ask(
+                "Tracker repository",
+                "The repository whose issues are the tickets, as owner/name. The App must be installed there too.",
+                text(d, "/github/tracker/repo").filter(|t| *t != repo),
+                Box::new(self::repo),
+            )?;
+            let found = self.look_up(app_id, &key, &tracker)?;
+            self.quiet = quiet;
+            let id = self.ask(
+                "Tracker repository id",
+                &format!("gh api repos/{tracker} --jq .id"),
+                found
+                    .repository_id
+                    .map(|n| n.to_string())
+                    .or(number(d, "/github/tracker_repository_id")),
+                Box::new(positive),
+            )?;
+            let installation = self.ask(
+                "Tracker installation id",
+                "The App installation on the tracker repository.",
+                found
+                    .installation_id
+                    .map(|n| n.to_string())
+                    .or(number(d, "/github/tracker_installation_id")),
+                Box::new(positive),
+            )?;
+            (tracker, id, installation)
+        };
+        let slug = found.slug.clone().unwrap_or("kod".into());
+        let agent_name: String = self.ask(
+            "Commit author name",
+            "The git author name on the agent's commits.",
+            text(d, "/github/agent_name").or(Some(format!("{slug}[bot]"))),
+            Box::new(single_line),
+        )?;
+        let agent_email: String = self.ask(
+            "Commit author email",
+            "The git author email on the agent's commits; this form makes GitHub show the App as author.",
+            text(d, "/github/agent_email").or(Some(format!("{bot}+{slug}[bot]@users.noreply.github.com"))),
+            Box::new(email),
+        )?;
+        let (_, backup) = self.operators(c, plan, &repo)?;
         let backup_key = match &backup {
             None => Value::Null,
             Some(b) => {
@@ -497,8 +853,8 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                     .display()
                     .to_string();
                 json!(self.ask::<String>(
-                    "github.backup_key_file",
-                    &format!("Key file for {b}'s signed commands. The wizard can generate it."),
+                    "Backup key file",
+                    &format!("Key file for {b}'s signed commands. The wizard generates it."),
                     text(d, "/github/backup_key_file").or(Some(fallback)),
                     Box::new(absolute),
                 )?)
@@ -513,7 +869,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         put(
             c,
             "/github/tracker",
-            json!({"repo": tracker, "comment_author_id": author}),
+            json!({"repo": tracker, "comment_author_id": bot}),
         );
         put(
             c,
@@ -528,19 +884,109 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         put(c, "/github/backup_key_file", backup_key);
         put(c, "/github/agent_name", json!(agent_name));
         put(c, "/github/agent_email", json!(agent_email));
-        Ok(std::iter::once(owner).chain(backup).collect())
+        if let Some(acceptance) = c.get_mut("acceptance").filter(|a| a.is_object()) {
+            acceptance["disposable_repo"] = json!(repo);
+        }
+        Ok(())
+    }
+
+    /// Looks the repository's ids up with the App key, after one yes.
+    fn look_up(&mut self, app_id: u64, key: &Path, repo: &str) -> Result<lookup::Found> {
+        if !self.ask_yes(
+            &format!("Look up {repo}'s ids on GitHub with the App key? This makes a read-only token for {repo}\nand revokes it right after; nothing on GitHub changes."),
+            true,
+        )? {
+            return Ok(lookup::Found::default());
+        }
+        let (found, problems) = lookup::lookup(&self.options.api, app_id, key, repo);
+        let shown = |v: Option<String>| v.unwrap_or("not found".into());
+        self.say(format!(
+            "  installation {}, repository id {}, base branch {}, bot user {}",
+            shown(found.installation_id.map(|n| n.to_string())),
+            shown(found.repository_id.map(|n| n.to_string())),
+            shown(found.default_branch.clone()),
+            shown(found.bot_user_id.map(|n| n.to_string())),
+        ))?;
+        for p in problems {
+            self.say(format!("  ! {p}"))?;
+        }
+        Ok(found)
+    }
+
+    fn guard(&mut self, d: &Value, repo: &str, found: &lookup::Found) -> Result<u64> {
+        let rulesets = found.rulesets.clone().unwrap_or_default();
+        let listed = rulesets
+            .iter()
+            .map(|(id, name)| format!("{id} ({name})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let help = format!(
+            "The ruleset that protects every branch except agent/* (docs/tool-gateway-runbook.md explains\nexactly what it must contain). {}",
+            if rulesets.is_empty() {
+                format!(
+                    "List them: gh api repos/{repo}/rulesets --jq '.[] | \"\\(.id) \\(.name)\"'"
+                )
+            } else {
+                format!("Active branch rulesets on {repo}: {listed}")
+            }
+        );
+        let default = number(d, "/github/product/guard_ruleset_id")
+            .or((rulesets.len() == 1).then(|| rulesets[0].0.to_string()));
+        if default.is_none() {
+            let quiet = std::mem::replace(&mut self.quiet, false);
+            let id = self.ask_later(
+                "Guard ruleset id",
+                &format!("{help}\nIf it does not exist yet, press Enter and add it later."),
+                None,
+                Box::new(positive),
+            )?;
+            self.quiet = quiet;
+            return Ok(id.unwrap_or(0));
+        }
+        self.ask("Guard ruleset id", &help, default, Box::new(positive))
     }
 
     fn model(&mut self, d: &Value, c: &mut Value, plan: &mut Plan) -> Result<()> {
-        self.section(
-            "Model",
-            "The model endpoint the agent calls through kod's gateway, and the limits on that use.",
-        )?;
+        let prices_path = PathBuf::from(text(c, "/model/prices").unwrap_or_default());
+        let mut d = d.clone();
+        if text(&d, "/model/upstream").is_none() {
+            // Not configured yet: pick a provider and model from a short list.
+            self.section("Model", "")?;
+            let quiet = std::mem::replace(&mut self.quiet, false);
+            let providers = [
+                "Anthropic API (api.anthropic.com)".to_string(),
+                "Another endpoint that serves the Anthropic Messages API".to_string(),
+            ];
+            if self.choose("Model provider", &providers)? == 0 {
+                let names: Vec<String> = ANTHROPIC_MODELS
+                    .iter()
+                    .map(|(id, about, _)| format!("{about} ({id})"))
+                    .collect();
+                let (id, _, price) = ANTHROPIC_MODELS[self.choose("Model", &names)?];
+                put(
+                    &mut d,
+                    "/model/upstream",
+                    json!("https://api.anthropic.com"),
+                );
+                put(&mut d, "/model/models", json!([id]));
+                put(&mut d, "/model/selected_model", json!(id));
+                if !prices_path.exists() {
+                    plan.prices = Some(
+                        json!({id: {"input": price[0], "output": price[1], "cache_write": price[2], "cache_read": price[3]}}),
+                    );
+                }
+            }
+            self.quiet = quiet;
+        }
+        if !self.quiet && text(&d, "/model/upstream").is_some() {
+            self.section("Model", "The model endpoint the agent calls through kod's gateway, and the limits on that use.")?;
+        }
         let routing =
             Path::new(&text(c, "/paths/policy_dir").unwrap_or_default()).join("routing.json");
-        let endpoints: Vec<String> = std::fs::read_to_string(&routing)
+        let routing = std::fs::read_to_string(&routing)
+            .unwrap_or_else(|_| policy_file("routing.json").to_string());
+        let endpoints: Vec<String> = serde_json::from_str::<Value>(&routing)
             .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| v.get("classes")?.as_object().cloned())
             .map(|classes| {
                 classes
@@ -553,30 +999,25 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                     .collect()
             })
             .unwrap_or_default();
-        let endpoint_help = if endpoints.is_empty() {
-            "A name for this endpoint. The policy's routing.json must allow it, and the acceptance\nauthorization names it.".to_string()
-        } else {
-            format!(
-                "A name for this endpoint. The policy's routing.json must allow it; yours allows: {}.",
-                endpoints.join(", ")
-            )
-        };
         let endpoint: String = self.ask(
             "model.endpoint_name",
-            &endpoint_help,
-            text(d, "/model/endpoint_name").or(endpoints.first().cloned()),
+            &format!(
+                "A name for this endpoint. The policy's routing.json must allow it; it allows: {}.",
+                endpoints.join(", ")
+            ),
+            text(&d, "/model/endpoint_name").or(endpoints.first().cloned()),
             Box::new(single_line),
         )?;
         let upstream: String = self.ask(
             "model.upstream",
             "The provider's base URL (https). kod serves the Anthropic Messages API.",
-            text(d, "/model/upstream").or(Some("https://api.anthropic.com".into())),
+            text(&d, "/model/upstream"),
             Box::new(|s| url(s, &["https"])),
         )?;
         let models: Vec<String> = self.ask(
             "model.models",
             "Model ids the agent may use, separated by commas.",
-            list(d, "/model/models"),
+            list(&d, "/model/models"),
             Box::new(|s| {
                 let items = split(s);
                 let unique: BTreeSet<_> = items.iter().collect();
@@ -590,7 +1031,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         let selected: String = self.ask(
             "model.selected_model",
             &format!("The model runs use, one of: {}", models.join(", ")),
-            text(d, "/model/selected_model")
+            text(&d, "/model/selected_model")
                 .filter(|m| models.contains(m))
                 .or(models.first().cloned()),
             Box::new(move |s| {
@@ -604,12 +1045,8 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         let allowed_paths: String = self.ask(
             "model.allowed_paths",
             "API paths the gateway forwards: a comma-separated subset of /v1/messages,/v1/messages/count_tokens.",
-            text(d, "/model/allowed_paths"),
-            Box::new(|s| {
-                kod_llm_proxy::config::parse_paths(s)
-                    .map(|_| s.to_string())
-                    .map_err(|e| e.to_string())
-            }),
+            text(&d, "/model/allowed_paths"),
+            Box::new(|s| kod_llm_proxy::config::parse_paths(s).map(|_| s.to_string()).map_err(|e| e.to_string())),
         )?;
         let mut limits = serde_json::Map::new();
         for (field, help, suggested) in [
@@ -640,19 +1077,18 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 10_000_000,
             ),
         ] {
-            let pointer = format!("/model/{field}");
             let value = self.ask(
                 &format!("model.{field}"),
                 help,
-                number(d, &pointer).or(Some(suggested.to_string())),
+                number(&d, &format!("/model/{field}")).or(Some(suggested.to_string())),
                 Box::new(positive),
             )?;
             limits.insert(field.into(), json!(value));
         }
-        let prices_path = PathBuf::from(text(c, "/model/prices").unwrap_or_default());
-        if !prices_path.exists() {
+        if !prices_path.exists() && plan.prices.is_none() {
+            let quiet = std::mem::replace(&mut self.quiet, false);
             self.say(format!(
-                "\n{} does not exist yet; the wizard will write it. Prices are micro-USD per million tokens,\nfrom the provider's price page (for example $3 per million input tokens = 3000000).",
+                "\n{} will hold the prices, in micro-USD per million tokens, from the provider's price page\n(for example $3 per million input tokens = 3000000).",
                 prices_path.display()
             ))?;
             let mut prices = serde_json::Map::new();
@@ -670,6 +1106,14 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 prices.insert(model.clone(), Value::Object(price));
             }
             plan.prices = Some(Value::Object(prices));
+            self.quiet = quiet;
+        }
+        let key_path = PathBuf::from(text(c, "/model/api_key_file").unwrap_or_default());
+        if !key_path.exists() {
+            plan.model_key = self.secret(
+                "API key",
+                &format!("Paste the provider API key (it is not shown). It is saved to {} with mode 0600.\nPress Enter to add it later.", key_path.display()),
+            )?;
         }
         put(c, "/model/endpoint_name", json!(endpoint));
         put(c, "/model/upstream", json!(upstream));
@@ -683,22 +1127,23 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     }
 
     fn networking(&mut self, d: &Value, c: &mut Value) -> Result<()> {
-        self.section(
-            "Networking",
-            "The host's two listeners and the sandbox's network.",
-        )?;
+        if !self.quiet {
+            self.section(
+                "Networking",
+                "The host's two listeners and the sandbox's network.",
+            )?;
+        }
         let ingress: String = self.ask(
             "networking.ingress_listen",
             "Address for webhooks and signed commands. Put your reverse proxy in front of it.",
             text(d, "/networking/ingress_listen"),
             Box::new(socket),
         )?;
-        let gateway_default = text(d, "/networking/gateway_listen");
         let ingress_copy = ingress.clone();
         let gateway: String = self.ask(
             "networking.gateway_listen",
             "Address for the sandbox's tool and model routes. Reachable from the sandbox network only.",
-            gateway_default,
+            text(d, "/networking/gateway_listen"),
             Box::new(move |s| {
                 let v = socket(s)?;
                 if v == ingress_copy {
@@ -723,13 +1168,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             "networking.sandbox_network",
             "The Docker network sandbox containers join; it must reach gateway_listen and nothing else.\nCreate it with: docker network create --internal kod-sandbox",
             text(d, "/networking/sandbox_network").or(Some("kod-sandbox".into())),
-            Box::new(|s| {
-                if s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
-                    Ok(s.to_string())
-                } else {
-                    Err("letters, digits, - _ . only".into())
-                }
-            }),
+            Box::new(|s| if s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) { Ok(s.to_string()) } else { Err("letters, digits, - _ . only".into()) }),
         )?;
         let gateway_url: String = self.ask(
             "networking.sandbox_gateway_url",
@@ -746,22 +1185,49 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     }
 
     fn sandbox(&mut self, d: &Value, c: &mut Value) -> Result<()> {
-        self.section(
-            "Sandbox",
-            "The containers each run uses. Images are pinned by digest: build them (README, \"Build the\nsandbox images\"), push them, then read the digest with\ndocker inspect --format '{{index .RepoDigests 0}}' IMAGE",
-        )?;
-        let agent: String = self.ask(
-            "sandbox.agent_image",
-            "The agent image, as name@sha256:<64 hex>.",
-            text(d, "/sandbox/agent_image"),
-            Box::new(digest),
-        )?;
-        let collector: String = self.ask(
-            "sandbox.collector_image",
-            "The collector image, as name@sha256:<64 hex>.",
-            text(d, "/sandbox/collector_image"),
-            Box::new(digest),
-        )?;
+        let (agent, collector) = if self.quiet {
+            // One image serves as both agent and collector; found with docker when it is built.
+            let current = text(d, "/sandbox/agent_image").filter(|s| digest(s).is_ok());
+            let image = match current {
+                Some(image) => Some(image),
+                None => {
+                    let detected = detect_image();
+                    self.section("Sandbox image", "")?;
+                    self.ask_later(
+                        "Sandbox image digest",
+                        &format!(
+                            "The image each run uses, pinned by digest (name@sha256:...).{}\nTo build it, see \"Build the sandbox images\" in the README, push it to a registry, then read the\ndigest with: docker inspect --format '{{{{index .RepoDigests 0}}}}' IMAGE",
+                            if detected.is_some() { " Found one with docker; Enter takes it." } else { "" }
+                        ),
+                        detected,
+                        Box::new(digest),
+                    )?
+                }
+            };
+            let image = image.unwrap_or(IMAGE_PLACEHOLDER.into());
+            let collector = text(d, "/sandbox/collector_image")
+                .filter(|s| digest(s).is_ok())
+                .unwrap_or(image.clone());
+            (image, collector)
+        } else {
+            self.section(
+                "Sandbox",
+                "The containers each run uses. Images are pinned by digest: build them (README, \"Build the\nsandbox images\"), push them, then read the digest with\ndocker inspect --format '{{index .RepoDigests 0}}' IMAGE",
+            )?;
+            let agent: String = self.ask(
+                "sandbox.agent_image",
+                "The agent image, as name@sha256:<64 hex>.",
+                text(d, "/sandbox/agent_image").or_else(detect_image),
+                Box::new(digest),
+            )?;
+            let collector: String = self.ask(
+                "sandbox.collector_image",
+                "The collector image, as name@sha256:<64 hex>. Usually the same image.",
+                text(d, "/sandbox/collector_image").or(Some(agent.clone())),
+                Box::new(digest),
+            )?;
+            (agent, collector)
+        };
         let language: String = self.ask(
             "sandbox.language",
             "The product repository's language toolchain.",
@@ -854,7 +1320,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 Err(_) => Err("use the form 2026-12-31T00:00:00Z".into()),
             }),
         )?;
-        let mut caps = serde_json::Map::new();
+        let mut acceptance = json!({"disposable_repo": repo, "authorization_ref": authorization, "expires_at": expires});
         for (field, limit_field, help) in [
             (
                 "max_requests",
@@ -885,9 +1351,9 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                     Ok(n)
                 }),
             )?;
-            caps.insert(field.into(), json!(value));
+            acceptance[field] = json!(value);
         }
-        let deadline = self.ask(
+        acceptance["scenario_deadline_secs"] = json!(self.ask(
             "acceptance.scenario_deadline_secs",
             "How long one scenario may take, in seconds (at most 86400).",
             number(d, "/acceptance/scenario_deadline_secs").or(Some("1800".into())),
@@ -895,11 +1361,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 n if n <= 86400 => Ok(n),
                 _ => Err("at most 86400".into()),
             }),
-        )?;
-        let mut acceptance = json!({"disposable_repo": repo, "authorization_ref": authorization, "expires_at": expires, "scenario_deadline_secs": deadline});
-        for (k, v) in caps {
-            acceptance[k] = v;
-        }
+        )?);
         let had_live = d.pointer("/acceptance/live").is_some_and(|l| !l.is_null());
         if self.confirm(
             "Add the live-mode inputs (needed for `accept --mode live`)?",
@@ -964,7 +1426,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         Ok(())
     }
 
-    /// Creates missing directories and tightens private ones, after one confirmation.
+    /// Creates missing directories and tightens private ones (asked in advanced mode only).
     fn directories(&mut self, c: &Value) -> Result<()> {
         let mut private: BTreeSet<PathBuf> = BTreeSet::new();
         let mut plain: BTreeSet<PathBuf> = BTreeSet::new();
@@ -1019,11 +1481,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         }
         for p in missing {
             if let Err(e) = create_private_dirs(p) {
-                self.say(format!(
-                    "  ! cannot create {}: {e}\n    Create it yourself, for example: sudo install -d -m 700 -o $(id -un) {}",
-                    p.display(),
-                    p.display()
-                ))?;
+                self.say(format!("  ! cannot create {}: {e}\n    Create it yourself, for example: sudo install -d -m 700 -o $(id -un) {}", p.display(), p.display()))?;
             }
         }
         for p in loose {
@@ -1036,63 +1494,89 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
 
     /// Writes the files the wizard can make itself. Returns notes to show at the end.
     fn generate(&mut self, c: &Value, plan: &Plan) -> Result<Vec<String>> {
-        let mut jobs: Vec<(PathBuf, Vec<u8>, &str, Option<String>)> = Vec::new();
+        let mut jobs: Vec<(PathBuf, Vec<u8>, String, Option<String>)> = Vec::new();
+        let json_bytes = |v: &Value| -> Result<Vec<u8>> {
+            Ok((serde_json::to_string_pretty(v)? + "\n").into_bytes())
+        };
         let dispatcher = path(c, "/dispatcher_config");
         if let (Some(p), Some(v)) = (&dispatcher, &plan.dispatcher) {
-            jobs.push((
-                p.clone(),
-                (serde_json::to_string_pretty(v)? + "\n").into_bytes(),
-                "dispatcher config",
-                None,
-            ));
+            jobs.push((p.clone(), json_bytes(v)?, "dispatcher config".into(), None));
         }
         if let (Some(p), Some(v)) = (
             path(c, "/model/prices").filter(|p| !p.exists()),
             &plan.prices,
         ) {
-            jobs.push((
-                p,
-                (serde_json::to_string_pretty(v)? + "\n").into_bytes(),
-                "model prices",
-                None,
-            ));
+            jobs.push((p, json_bytes(v)?, "model prices".into(), None));
+        }
+        if let (Some(p), Some(key)) = (
+            path(c, "/model/api_key_file").filter(|p| !p.exists()),
+            &plan.model_key,
+        ) {
+            jobs.push((p, key.clone(), "model API key".into(), None));
+        }
+        if let (Some(p), Some(source)) = (
+            path(c, "/github/app/private_key").filter(|p| !p.exists()),
+            &plan.app_key,
+        ) {
+            let bytes = std::fs::read(source)
+                .with_context(|| format!("cannot read {}", source.display()))?;
+            jobs.push((p, bytes, format!("copy of {}", source.display()), None));
         }
         if let Some(p) = path(c, "/github/mapping").filter(|p| !p.exists()) {
             jobs.push((
                 p,
                 MAPPING.as_bytes().to_vec(),
-                "default tracker mapping (registry/trackers/github.json)",
+                "default tracker mapping".into(),
                 None,
             ));
+        }
+        if let Some(policy) = path(c, "/paths/policy_dir").filter(|p| !has_policy(p)) {
+            for (name, body) in POLICY {
+                let p = policy.join(name);
+                if !p.exists() {
+                    jobs.push((p, body.as_bytes().to_vec(), "default policy".into(), None));
+                }
+            }
         }
         for (pointer, what, note) in [
             (
                 "/github/webhook_secret_file",
                 "random webhook secret",
-                Some("Paste the contents of {} into the GitHub App's \"Webhook secret\" field."),
+                "Paste the contents of {} into the GitHub App's \"Webhook secret\" field.",
             ),
             (
                 "/github/owner_key_file",
                 "random owner command key",
-                Some("The owner signs kill/resume with the key in {} (dispatcher runbook)."),
+                "The owner signs kill/resume with the key in {} (dispatcher runbook).",
             ),
             (
                 "/github/backup_key_file",
                 "random backup command key",
-                Some("Give the backup operator the key in {}."),
+                "Give the backup operator the key in {}.",
             ),
         ] {
             if let Some(p) = path(c, pointer).filter(|p| !p.exists()) {
-                let note = note.map(|n| n.replace("{}", &p.display().to_string()));
-                jobs.push((p, random_hex()?.into_bytes(), what, note));
+                let note = note.replace("{}", &p.display().to_string());
+                jobs.push((p, random_hex()?.into_bytes(), what.into(), Some(note)));
             }
         }
         if jobs.is_empty() {
             return Ok(Vec::new());
         }
-        self.say("\n== Files the wizard can create ==")?;
+        self.say("\n== Files ==")?;
+        let mut last = String::new();
         for (p, _, what, _) in &jobs {
-            self.say(format!("  {}  ({what})", p.display()))?;
+            if what == "default policy" {
+                if last != *what {
+                    self.say(format!(
+                        "  {}/*  (default policy; adapt people.json and teams.json)",
+                        p.parent().unwrap_or(p).display()
+                    ))?;
+                }
+            } else {
+                self.say(format!("  {}  ({what})", p.display()))?;
+            }
+            last = what.clone();
         }
         if !self.confirm("Create them (mode 0600)?", true)? {
             return Ok(Vec::new());
@@ -1116,43 +1600,16 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         Ok(notes)
     }
 
-    /// Lists what the owner still has to supply, with how to make each.
-    fn missing(&mut self, c: &Value) -> Result<()> {
+    /// Lists what the owner still has to supply, with how to make each. Returns whether any is left.
+    fn missing(&mut self, c: &Value) -> Result<bool> {
         let mut todo = Vec::new();
+        let connected = number(c, "/github/product/repository_id").is_some();
         let secret = |p: &str| path(c, p).map(|path| (path, true));
         let file = |p: &str| path(c, p).map(|path| (path, false));
-        let items: Vec<(Option<(PathBuf, bool)>, &str)> = vec![
-            (
-                secret("/github/app/private_key"),
-                "Generate a private key on the GitHub App's settings page, then:\n      install -m 600 ~/Downloads/YOUR-APP.*.private-key.pem {}",
-            ),
-            (
-                secret("/github/webhook_secret_file"),
-                "openssl rand -hex 32 > {0} && chmod 600 {0}; paste it into the App's webhook secret.",
-            ),
-            (
-                secret("/github/owner_key_file"),
-                "openssl rand -hex 32 > {0} && chmod 600 {0}",
-            ),
-            (
-                secret("/github/backup_key_file"),
-                "openssl rand -hex 32 > {0} && chmod 600 {0}",
-            ),
+        let mut items: Vec<(Option<(PathBuf, bool)>, &str)> = vec![
             (
                 secret("/model/api_key_file"),
-                "install -m 600 /dev/null {0}, then paste the provider API key into it.",
-            ),
-            (
-                file("/dispatcher_config"),
-                "Run init again to write it, or see the dispatcher runbook.",
-            ),
-            (
-                file("/github/mapping"),
-                "cp registry/trackers/github.json {} (from the kod checkout).",
-            ),
-            (
-                file("/model/prices"),
-                "Run init again to write it, or see the LLM gateway runbook.",
+                "Run kod-host init again and paste the key, or: install -m 600 /dev/null {0}, then put the key in it.",
             ),
             (
                 file("/paths/approval_manifest"),
@@ -1175,11 +1632,16 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 "Write the story issue body, with its <!-- kod:issue block.",
             ),
         ];
+        if connected {
+            items.push((secret("/github/app/private_key"), "Run kod-host repo add again, or: install -m 600 ~/Downloads/YOUR-APP.*.private-key.pem {0}"));
+            items.push((
+                file("/dispatcher_config"),
+                "Run kod-host repo add again to write it.",
+            ));
+        }
         for (item, how) in items {
             let Some((p, private)) = item else { continue };
-            let how = how
-                .replace("{0}", &p.display().to_string())
-                .replace("{}", &p.display().to_string());
+            let how = how.replace("{0}", &p.display().to_string());
             match std::fs::symlink_metadata(&p) {
                 Err(_) => todo.push(format!("  missing  {}\n      {how}", p.display())),
                 Ok(m) if !m.is_file() => {
@@ -1196,30 +1658,102 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 Ok(_) => {}
             }
         }
-        if let Some(policy) = path(c, "/paths/policy_dir") {
-            let has_rego = std::fs::read_dir(&policy).is_ok_and(|entries| {
-                entries
-                    .flatten()
-                    .any(|e| e.path().extension().is_some_and(|x| x == "rego"))
-            });
-            if !has_rego {
-                todo.push(format!(
-                    "  no policy  {0}\n      install -m 600 policy/* {0}/ (from the kod checkout), then adapt people.json and teams.json.",
-                    policy.display()
-                ));
-            }
-        }
         if let Some(mirror) = path(c, "/paths/mirror").filter(|p| !p.is_dir()) {
             todo.push(format!("  missing directory  {}", mirror.display()));
         }
         if todo.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         self.say("\n== Still needed ==")?;
         for line in todo {
             self.say(line)?;
         }
-        Ok(())
+        Ok(true)
+    }
+}
+
+fn operators(c: &Value, plan: &Plan) -> Vec<String> {
+    let from_plan = plan.dispatcher.as_ref().map(|v| {
+        (
+            v["owner"].as_str().map(String::from),
+            v["backup"].as_str().map(String::from),
+        )
+    });
+    let from_file = || {
+        let text = std::fs::read_to_string(path(c, "/dispatcher_config")?).ok()?;
+        let dc = kod_dispatcher::config::Config::parse(&text).ok()?;
+        Some((Some(dc.owner), dc.backup))
+    };
+    match from_plan.or_else(from_file) {
+        Some((owner, backup)) => owner.into_iter().chain(backup).collect(),
+        None => Vec::new(),
+    }
+}
+
+fn policy_file(name: &str) -> &'static str {
+    POLICY
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, b)| *b)
+        .unwrap_or("")
+}
+fn has_policy(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.path().extension().is_some_and(|x| x == "rego"))
+    })
+}
+fn digest_ok(c: &Value) -> bool {
+    c["sandbox"]["agent_image"]
+        .as_str()
+        .is_some_and(|s| digest(s).is_ok())
+}
+/// The sandbox image's digest, if docker has one of the README's image names pushed.
+fn detect_image() -> Option<String> {
+    for name in ["kod-connected-sandbox", "kod-sandbox-rust"] {
+        let output = std::process::Command::new("docker")
+            .args([
+                "image",
+                "inspect",
+                "--format",
+                "{{range .RepoDigests}}{{println .}}{{end}}",
+                name,
+            ])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(found) = text.lines().map(str::trim).find(|l| digest(l).is_ok()) {
+                return Some(found.to_string());
+            }
+        }
+    }
+    None
+}
+fn expand_home(s: &str) -> PathBuf {
+    match (s.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(s),
+    }
+}
+fn echo_off() -> Option<libc::termios> {
+    // SAFETY: tcgetattr and tcsetattr get a valid fd and a termios this function owns.
+    unsafe {
+        let mut saved: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(0, &mut saved) != 0 {
+            return None;
+        }
+        let mut quiet = saved;
+        quiet.c_lflag &= !libc::ECHO;
+        (libc::tcsetattr(0, libc::TCSANOW, &quiet) == 0).then_some(saved)
+    }
+}
+fn restore_echo(saved: &libc::termios) {
+    // SAFETY: restores the attributes read by echo_off on the same fd.
+    unsafe {
+        libc::tcsetattr(0, libc::TCSANOW, saved);
     }
 }
 

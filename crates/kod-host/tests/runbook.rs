@@ -127,6 +127,7 @@ fn documented_commands_are_recognized_by_the_binary() {
     for args in [
         vec!["check", "--help"],
         vec!["init", "--help"],
+        vec!["repo", "add", "--help"],
         vec!["serve", "--help"],
         vec!["snapshot", "activate", "--help"],
         vec!["accept", "--help"],
