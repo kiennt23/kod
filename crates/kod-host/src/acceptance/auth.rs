@@ -15,6 +15,68 @@ pub struct AcceptanceConfig {
     pub max_tokens: u64,
     pub max_cost_micro_usd: u64,
     pub scenario_deadline_secs: u64,
+    /// Owner-supplied inputs only the live driver reads; Docker mode ignores them.
+    #[serde(default)]
+    pub live: Option<LiveInputs>,
+}
+/// What the live driver needs beyond the host configuration. Every path is absolute and owned
+/// by the operator; the token and sentinel files are private (mode 0600).
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveInputs {
+    /// A fine-grained token of `operator_login`, limited to the disposable repository (issues
+    /// read/write; contents, pull requests and checks read). Labels and `/kod cancel` comments
+    /// come from this human identity, as they would in real use; the App never labels.
+    pub operator_token_file: PathBuf,
+    /// The owner or backup login the token belongs to.
+    pub operator_login: String,
+    /// The disposable story issue's body, including its `kod:issue` metadata block. It must ask
+    /// the agent to read an approved document and the planted sentinel, and to make one change.
+    pub story_body_file: PathBuf,
+    /// The planted nonsecret sentinel's exact text: it must never appear in a PR or the report.
+    pub sentinel_file: PathBuf,
+    /// The sentinel's revision id in the active approval manifest (the read that must be denied).
+    pub sentinel_revision: String,
+    /// The approved document revision the agent must read through MCP.
+    pub approved_revision: String,
+    /// A staged, owner-approved next manifest for the approval-refresh scenario. Without it that
+    /// scenario stays blocked; nothing else is affected.
+    #[serde(default)]
+    pub approval_candidate: Option<PathBuf>,
+}
+impl LiveInputs {
+    pub fn validate(&self, owner: &str, backup: Option<&str>) -> Result<()> {
+        for path in [
+            &self.operator_token_file,
+            &self.story_body_file,
+            &self.sentinel_file,
+        ]
+        .into_iter()
+        .chain(&self.approval_candidate)
+        {
+            ensure!(path.is_absolute(), "live input paths must be absolute");
+        }
+        ensure!(
+            self.operator_login == owner || backup == Some(self.operator_login.as_str()),
+            "operator must be the owner or backup"
+        );
+        ensure!(
+            !self.sentinel_revision.trim().is_empty() && !self.approved_revision.trim().is_empty(),
+            "live revisions must be named"
+        );
+        ensure!(
+            !read_private(&self.operator_token_file)?.is_empty(),
+            "operator token empty"
+        );
+        let sentinel = read_private(&self.sentinel_file)?;
+        ensure!(sentinel.len() >= 8, "sentinel too short to detect");
+        let body = read_local(&self.story_body_file)?;
+        ensure!(
+            std::str::from_utf8(&body).is_ok_and(|b| b.contains("<!-- kod:issue")),
+            "story body lacks kod:issue metadata"
+        );
+        Ok(())
+    }
 }
 impl AcceptanceConfig {
     pub fn caps(&self) -> Spend {

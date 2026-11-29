@@ -82,6 +82,22 @@ pub fn instance_lock(private_root: &std::path::Path) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// Creates `path` as an empty owner-only file unless it already exists (never following a link).
+fn create_private(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Revocation and stop confirmation are polled, not awaited: the first call
 /// starts remote work and reports pending. Retry until confirmed or the bound.
 pub fn retry_until_confirmed(mut f: impl FnMut() -> Result<()>) -> Result<()> {
@@ -258,17 +274,18 @@ fn private_subdir(path: &std::path::Path) -> Result<std::path::PathBuf> {
     Ok(path.to_owned())
 }
 
+/// Where the host's GitHub adapters point, and (acceptance only) the suite-wide ledger every
+/// model request must reserve against. `serve` uses `Production(None)`.
 #[derive(Clone)]
-enum AdapterOrigin {
-    Production,
+pub enum AdapterOrigin {
+    Production(Option<Arc<crate::acceptance::SuiteBudget>>),
     #[cfg(feature = "connected-test-support")]
     Loopback(String, Option<Arc<crate::acceptance::SuiteBudget>>),
 }
 impl AdapterOrigin {
-    /// Acceptance only: the suite-wide ledger every model request must reserve against.
     fn suite(&self) -> Option<Arc<crate::acceptance::SuiteBudget>> {
         match self {
-            Self::Production => None,
+            Self::Production(suite) => suite.clone(),
             #[cfg(feature = "connected-test-support")]
             Self::Loopback(_, suite) => suite.clone(),
         }
@@ -279,7 +296,7 @@ impl AdapterOrigin {
         dir: &std::path::Path,
     ) -> Result<kod_tool_gateway::github::GitHub> {
         match self {
-            Self::Production => kod_tool_gateway::github::GitHub::new(
+            Self::Production(_) => kod_tool_gateway::github::GitHub::new(
                 config.github.product.clone(),
                 config.github.app.clone(),
                 dir,
@@ -316,7 +333,10 @@ fn assemble(
     use anyhow::Context;
     let p = &config.paths;
     let m = &config.model;
-    // Recovery reads the dispatcher database before the dispatcher opens it.
+    // Recovery reads the dispatcher database before the dispatcher opens it. It is created
+    // owner-only whatever the umask, so the next start's private-file check accepts it (SQLite
+    // gives its -wal and -shm files the database's own mode).
+    create_private(&p.dispatcher_db)?;
     drop(kod_dispatcher::store::open(&p.dispatcher_db)?);
     let policy = Arc::new(kod_policy::Policy::load(&p.policy_dir).context("loading policy")?);
     let audit = Arc::new(kod_audit::AuditLog::open(&p.audit_db).context("opening audit log")?);
@@ -457,9 +477,19 @@ impl Service {
         parts: Parts,
         lock: std::fs::File,
     ) -> Result<Service> {
+        Self::start_locked_from(config, parts, lock, AdapterOrigin::Production(None)).await
+    }
+
+    /// `start_locked` with the adapters' origin chosen (live acceptance adds its suite ledger).
+    pub async fn start_locked_from(
+        config: Arc<crate::config::FsConfig>,
+        parts: Parts,
+        lock: std::fs::File,
+        origin: AdapterOrigin,
+    ) -> Result<Service> {
         // The lock stays held (dup shares the flock) while a failed start cleans up durable runs.
         let held = lock.try_clone()?;
-        match Self::start_inner(config.clone(), parts, lock, AdapterOrigin::Production).await {
+        match Self::start_inner(config.clone(), parts, lock, origin).await {
             Ok(s) => Ok(s),
             Err(cause) => {
                 let cleaned = tokio::task::spawn_blocking(move || safety_cleanup(&config)).await;
@@ -719,9 +749,39 @@ pub async fn serve_refreshing(
     lock: std::fs::File,
     term: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
+    serve_refreshing_from(
+        config,
+        parts,
+        tracker,
+        lock,
+        AdapterOrigin::Production(None),
+        term,
+    )
+    .await
+}
+
+/// `serve_refreshing` with the adapters' origin chosen; see [`AdapterOrigin`].
+pub async fn serve_refreshing_from(
+    config: Arc<crate::config::FsConfig>,
+    parts: Parts,
+    tracker: Arc<kod_tracker::github::GitHub>,
+    lock: std::fs::File,
+    origin: AdapterOrigin,
+    term: impl std::future::Future<Output = ()>,
+) -> Result<()> {
     (parts.trace)("lock");
-    let service = Service::start_locked(config.clone(), parts.clone(), lock).await?;
-    let refresher = match start_refresh(&config, &parts, tracker) {
+    let service =
+        Service::start_locked_from(config.clone(), parts.clone(), lock, origin.clone()).await?;
+    (parts.trace)(&format!("ingress {}", service.ingress));
+    // The refresher's GitHub clients are blocking (each owns a runtime): build them off ours.
+    let refresh = {
+        let (config, parts, origin) = (config.clone(), parts.clone(), origin.clone());
+        tokio::task::spawn_blocking(move || start_refresh(&config, &parts, tracker, &origin))
+            .await
+            .map_err(|e| anyhow::anyhow!("refresh start panicked: {e}"))
+            .and_then(|r| r)
+    };
+    let refresher = match refresh {
         Ok(r) => r,
         Err(e) => {
             return match service.shutdown().await {
@@ -739,14 +799,11 @@ fn start_refresh(
     config: &Arc<crate::config::FsConfig>,
     parts: &Parts,
     tracker: Arc<kod_tracker::github::GitHub>,
+    origin: &AdapterOrigin,
 ) -> Result<crate::refresh::Refresher> {
     let dir = private_subdir(&config.paths.credential_dir.join("refresh"))?;
     let scratch = private_subdir(&config.paths.credential_dir.join("refresh-records"))?;
-    let product = Arc::new(kod_tool_gateway::github::GitHub::new(
-        config.github.product.clone(),
-        config.github.app.clone(),
-        &dir,
-    )?);
+    let product = Arc::new(origin.open(config, &dir)?);
     let source = crate::refresh::Timed::production(Arc::new(crate::refresh::WorkflowSource {
         tracker: parts.tracker.clone(),
         artifacts: parts.artifacts.clone(),
@@ -994,6 +1051,19 @@ mod tests {
         );
         tx.send(true).unwrap();
         worker.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn the_dispatcher_database_is_created_owner_only_and_never_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("dispatcher.db");
+        super::create_private(&db).unwrap();
+        let mode = std::fs::metadata(&db).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+        std::fs::write(&db, b"kept").unwrap();
+        super::create_private(&db).unwrap();
+        assert_eq!(std::fs::read(&db).unwrap(), b"kept");
     }
 
     #[test]

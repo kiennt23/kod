@@ -269,12 +269,7 @@ fn valid_authorization_clears_only_the_authorization_blocker() {
     write_authorization(&config, &auth);
     let report = preflight_report(Mode::Live, &config);
     assert!(!report.blocked.iter().any(|s| s == "authorization"));
-    assert!(
-        report
-            .blocked
-            .iter()
-            .any(|s| s == "live_driver_and_gate_prerequisites")
-    );
+    assert!(report.blocked.iter().any(|s| s == "live_inputs"));
     assert_eq!(report.exit_code(), 2);
     // And an invalid record puts exactly that blocker back.
     let mut bad = auth;

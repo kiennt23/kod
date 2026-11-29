@@ -15,6 +15,11 @@ enum Command {
         evidence: PathBuf,
         #[arg(long, value_enum)]
         mode: kod_host::acceptance::Mode,
+        /// Test builds only: drive live mode against this literal loopback GitHub fixture. Such a
+        /// run is never live evidence.
+        #[cfg(feature = "connected-test-support")]
+        #[arg(long, hide = true)]
+        test_api: Option<String>,
     },
     Check {
         #[arg(long)]
@@ -23,6 +28,15 @@ enum Command {
     Serve {
         #[arg(long)]
         config: PathBuf,
+        /// Live acceptance only (started by `accept --mode live`): reserve every model request
+        /// against the suite caps, counting what runs after this sequence already charged, and
+        /// announce startup phases on stdout.
+        #[arg(long, hide = true)]
+        acceptance_from_seq: Option<i64>,
+        /// Test builds only: point every GitHub adapter at this literal loopback fixture.
+        #[cfg(feature = "connected-test-support")]
+        #[arg(long, hide = true)]
+        test_api: Option<String>,
     },
     #[command(subcommand)]
     Snapshot(Snapshot),
@@ -42,11 +56,29 @@ fn main() -> Result<()> {
             config,
             evidence,
             mode,
+            #[cfg(feature = "connected-test-support")]
+            test_api,
         } => {
             let result = (|| -> Result<i32> {
-                let config = kod_host::config::FsConfig::parse(&config)?;
+                let path = std::path::absolute(&config)?;
+                let config = kod_host::config::FsConfig::parse(&path)?;
+                // The live driver starts this same binary as the host under test.
+                #[allow(unused_mut)]
+                let mut target =
+                    kod_host::acceptance::live::Target::github(std::env::current_exe()?, path);
+                #[cfg(feature = "connected-test-support")]
+                if let Some(api) = test_api {
+                    target.api = api.clone();
+                    target.launch.test_api = Some(api);
+                    target.actual = false;
+                }
                 let runtime = tokio::runtime::Runtime::new()?;
-                let report = runtime.block_on(kod_host::acceptance::run(&config, &evidence, mode));
+                let report = runtime.block_on(kod_host::acceptance::run_with(
+                    &config,
+                    &evidence,
+                    mode,
+                    Some(&target),
+                ));
                 // A stuck blocking task must not keep the process alive after the report exists.
                 runtime.shutdown_timeout(std::time::Duration::from_secs(5));
                 Ok(report?.exit_code())
@@ -65,35 +97,103 @@ fn main() -> Result<()> {
             println!("configuration valid");
             Ok(())
         }
-        Command::Serve { config } => {
+        Command::Serve {
+            config,
+            acceptance_from_seq,
+            #[cfg(feature = "connected-test-support")]
+            test_api,
+        } => {
+            #[cfg(not(feature = "connected-test-support"))]
+            let test_api: Option<String> = None;
             let config = kod_host::config::FsConfig::parse(&config)?;
+            let loopback = test_api.is_some();
             let prepared = kod_host::service::prepare(config, |config| {
-                let creds = kod_host::tracker_credentials::TrackerCredentials::new(config)?;
+                let creds = if loopback {
+                    None
+                } else {
+                    let creds = kod_host::tracker_credentials::TrackerCredentials::new(config)?;
+                    creds.start()?;
+                    Some(creds)
+                };
                 let mapping = kod_tracker::mapping::Mapping::load(&config.github.mapping)?;
                 let secret = kod_host::config::read_private(&config.github.webhook_secret_file)?;
-                creds.start()?;
                 Ok((creds, mapping, secret))
             })?;
             let (creds, mapping, secret) = prepared.extra;
             let config = prepared.config;
+            // The loopback fixture also stands in for the model upstream (validated as https above).
+            #[cfg(feature = "connected-test-support")]
+            let config = match &test_api {
+                Some(api) => {
+                    let mut c = (*config).clone();
+                    c.model.upstream = api.clone();
+                    std::sync::Arc::new(c)
+                }
+                None => config,
+            };
+            // The tracker's blocking HTTP client owns a runtime, so it is built outside ours.
+            let tracker = {
+                let secret = std::str::from_utf8(&secret)?.trim();
+                match (&creds, &test_api) {
+                    (Some(creds), _) => kod_tracker::github::GitHub::with_token_source(
+                        config.github.tracker.clone(),
+                        mapping,
+                        creds.token_source(),
+                        secret,
+                    )?,
+                    #[cfg(feature = "connected-test-support")]
+                    (None, Some(api)) => kod_tracker::github::GitHub::with_test_api(
+                        config.github.tracker.clone(),
+                        mapping,
+                        "connected-fixture-token",
+                        secret,
+                        api,
+                    )?,
+                    _ => anyhow::bail!("no tracker credentials"),
+                }
+            };
+            let tracker = std::sync::Arc::new(tracker);
             let run = async {
-                let tracker = kod_tracker::github::GitHub::with_token_source(
-                    config.github.tracker.clone(),
-                    mapping,
-                    creds.token_source(),
-                    std::str::from_utf8(&secret)?.trim(),
-                )?;
-                let tracker = std::sync::Arc::new(tracker);
-                let parts = kod_host::service::cleanup_on_error(
+                let mut parts = kod_host::service::cleanup_on_error(
                     &config,
                     kod_host::service::production_parts(&config, tracker.clone()),
                 )
                 .await?;
-                kod_host::service::serve_refreshing(
+                let suite = match acceptance_from_seq {
+                    None => None,
+                    Some(seq) => {
+                        // The child of `accept --mode live`: its phases go to stdout for the driver.
+                        parts.trace = std::sync::Arc::new(|phase| {
+                            use std::io::Write;
+                            let mut out = std::io::stdout().lock();
+                            let _ = writeln!(out, "kod-host trace {phase}");
+                            let _ = out.flush();
+                        });
+                        let caps = config
+                            .acceptance
+                            .as_ref()
+                            .map(|a| a.caps())
+                            .ok_or_else(|| anyhow::anyhow!("acceptance section missing"))?;
+                        let used = kod_host::acceptance::durable_spend_since(
+                            &config.paths.dispatcher_db,
+                            seq,
+                        )?;
+                        Some(std::sync::Arc::new(
+                            kod_host::acceptance::SuiteBudget::resume(caps, used)?,
+                        ))
+                    }
+                };
+                let origin = match &test_api {
+                    #[cfg(feature = "connected-test-support")]
+                    Some(api) => kod_host::service::AdapterOrigin::Loopback(api.clone(), suite),
+                    _ => kod_host::service::AdapterOrigin::Production(suite),
+                };
+                kod_host::service::serve_refreshing_from(
                     config.clone(),
                     parts,
                     tracker,
                     prepared.lock,
+                    origin,
                     async {
                         let term = tokio::signal::unix::signal(
                             tokio::signal::unix::SignalKind::terminate(),
@@ -116,7 +216,7 @@ fn main() -> Result<()> {
                 runtime,
                 result,
                 std::time::Duration::from_secs(5),
-                || creds.shutdown(),
+                || creds.as_ref().map_or(Ok(()), |c| c.shutdown()),
             )
         }
         Command::Snapshot(Snapshot::Activate { config, manifest }) => {
