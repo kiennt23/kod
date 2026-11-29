@@ -64,10 +64,21 @@ Two listeners:
 
 | Listener | Serves | Who reaches it |
 | --- | --- | --- |
-| `ingress_listen` | Webhook and signed CLI command routes | Public side (reverse proxy). The model and tool routes are not mounted here. |
+| `ingress_listen` | Webhook (webhook trigger only) and signed CLI command routes | With `trigger: "poll"`: only you, for kill and resume; keep it on `127.0.0.1`. With `trigger: "webhook"`: the public side (reverse proxy or tunnel). The model and tool routes are not mounted here. |
 | `gateway_listen` | Per-run tool (`/r/{token}/mcp`) and model routes | The sandbox network only. Do not expose it. |
 
 The status refresh runs on a 30 second loop after start.
+
+### Trigger: poll or webhook
+
+`github.trigger` says how labels and comments reach the host:
+
+| Value | How | Needs |
+| --- | --- | --- |
+| `poll` (the example config) | Every `github.poll_seconds` (default 20, 5 to 300) the host reads the issues updated since its last poll, their label events and new comments, with its own tracker token. The first poll only marks where to start. | Nothing public. The App needs no webhook (leave **Webhook > Active** off). |
+| `webhook` (when the field is absent) | GitHub pushes signed deliveries to `/webhook`. | A public HTTPS URL forwarding to `ingress_listen`, and the App's webhook URL and secret. |
+
+Pick one: a polling host does not serve `/webhook`, so the same event can never arrive twice. A failed poll is logged as `tracker poll failed` and retried at the next tick; it never closes admission. `webhook_secret_file` is still required in both modes for now.
 
 **SIGTERM / SIGINT**: admission closes, listeners and the worker are signalled together, the worker is joined (5 s, then aborted), runs are quiesced, revoked and stopped, listeners are awaited after cleanup, then the tracker credential is revoked. A stuck blocking task cannot hold the revoke. A failed revoke or stop is kept as a follow-up and retried at next start. A SIGTERM during publish leaves the exact-PR recovery to the next start.
 

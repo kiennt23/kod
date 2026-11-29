@@ -168,6 +168,38 @@ pub async fn dispatch_worker(
     .await
 }
 
+/// Polls the tracker every `period` until stopped, the first time at once. A
+/// failed poll is logged and tried again at the next tick: it queues nothing,
+/// keeps the cursor and leaves admission as it is, as an undelivered webhook
+/// would. A poll still in flight at shutdown finishes on its own thread; what
+/// it queues waits for the next start.
+pub async fn poll_loop(
+    dispatcher: Arc<kod_dispatcher::Dispatcher>,
+    mut stop: watch::Receiver<bool>,
+    period: std::time::Duration,
+) {
+    let mut tick = tokio::time::interval(period);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        if *stop.borrow() {
+            return;
+        }
+        tokio::select! {
+            biased;
+            _ = stop.changed() => return,
+            _ = tick.tick() => {
+                let d = dispatcher.clone();
+                let error = match tokio::task::spawn_blocking(move || d.poll()).await {
+                    Ok(Ok(_)) => continue,
+                    Ok(Err(error)) => format!("{error:#}"),
+                    Err(error) => error.to_string(),
+                };
+                eprintln!("tracker poll failed: {}", kod_tool_gateway::scrub(&error));
+            }
+        }
+    }
+}
+
 /// A failed tick closes admission; a later successful tick re-opens it unless cleanup is
 /// pending or shutdown has begun. Ticks run (cancel/cleanup deliveries) whether or not ready.
 pub async fn worker_loop(
@@ -580,8 +612,13 @@ impl Service {
                 return Err(e);
             }
         };
+        let polling = config.github.trigger == crate::config::Trigger::Poll;
         let (control, tools) = (
-            kod_dispatcher::router(dispatcher.clone()),
+            if polling {
+                kod_dispatcher::command_router(dispatcher.clone())
+            } else {
+                kod_dispatcher::router(dispatcher.clone())
+            },
             kod_tool_gateway::router(tool, config.networking.accepted_hosts.clone()),
         );
         let (public, internal) = split_routes(control, tools, model_router);
@@ -595,10 +632,17 @@ impl Service {
                     .await;
             })
         };
-        let listeners = vec![
+        let mut listeners = vec![
             serve(ingress_l, public, stop_rx.clone()),
             serve(gateway_l, internal, stop_rx.clone()),
         ];
+        if polling {
+            listeners.push(tokio::spawn(poll_loop(
+                dispatcher.clone(),
+                stop_rx.clone(),
+                std::time::Duration::from_secs(config.github.poll_seconds),
+            )));
+        }
         let pending = {
             let rt = Arc::downgrade(&runtime);
             // The worker is the only caller that retries cleanup; probes only read the debt.

@@ -173,6 +173,13 @@ impl Tracker for Flaky {
     fn is_team_member(&self, user: &str) -> Result<bool> {
         self.t.is_team_member(user)
     }
+    fn poll(&self, cursor: Option<&str>) -> Result<kod_tracker::Polled> {
+        if self.fail_writes.load(Ordering::SeqCst) {
+            anyhow::bail!("tracker down");
+        }
+        self.t.poll(cursor)
+    }
+
     fn parse_webhook(&self, request: &Webhook) -> Result<Option<Delivery>> {
         let d = self.t.parse_webhook(request)?;
         if !self.header_ids.load(Ordering::SeqCst) {

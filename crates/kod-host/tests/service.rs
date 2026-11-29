@@ -671,3 +671,63 @@ fn gh_at(w: &World, d: &Path, api: &str) -> kod_tool_gateway::github::GitHub {
     )
     .unwrap()
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_polling_host_serves_no_webhook_and_queues_polled_events() {
+    let w = world();
+    let mut config = (*w.config).clone();
+    config.github.trigger = kod_host::config::Trigger::Poll;
+    config.github.poll_seconds = 5;
+    let (tracker, _seed) = kod_tracker::fake::sandbox();
+    let tracker = Arc::new(tracker);
+    let mut p = parts(&w);
+    p.tracker = tracker.clone();
+    let s = Service::start(Arc::new(config.clone()), p).await.unwrap();
+    assert_eq!(
+        status(s.ingress, "POST", "/webhook", None).await,
+        status(s.ingress, "POST", "/nope", None).await,
+        "a polling host must not accept webhooks"
+    );
+    assert_ne!(
+        status(s.ingress, "POST", "/command", None).await,
+        status(s.ingress, "POST", "/nope", None).await
+    );
+    let polled = || {
+        kod_dispatcher::store::open(&config.paths.dispatcher_db)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM deliveries WHERE id = 'poll:updated:1'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    // The first poll only marks where to start.
+    let started = || {
+        kod_dispatcher::store::open(&config.paths.dispatcher_db)
+            .unwrap()
+            .query_row("SELECT count(*) FROM poll_cursor", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while started() == 0 {
+        assert!(std::time::Instant::now() < deadline, "no first poll");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tracker.record_event(kod_tracker::Delivery {
+        id: "updated:1".into(),
+        event: kod_tracker::TaskEvent::Edited {
+            issue: "FAKE-1".into(),
+        },
+    });
+    while polled() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the event was not polled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    s.shutdown().await.unwrap();
+}

@@ -11,7 +11,7 @@ fn run(c: &rusqlite::Connection, seq: i64, state: &str) {
 
 #[test]
 fn unsupported_schema_versions_are_rejected() {
-    for version in [-1, 2] {
+    for version in [-1, 3] {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("db");
         let c = rusqlite::Connection::open(&p).unwrap();

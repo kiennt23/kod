@@ -8,8 +8,10 @@
 //! the kill switch's epoch, which `resume` moves on, so a retry left over
 //! from a kill never stops runs started after the resume.
 //!
-//! A delivery is keyed by a hash of its signed body, so a redelivery, or a
-//! replay with a different unsigned delivery header, is a duplicate. `done`
+//! A webhook delivery is keyed by a hash of its signed body, so a redelivery,
+//! or a replay with a different unsigned delivery header, is a duplicate. A
+//! polled delivery is keyed by the tracker's own event ID (`poll:<id>`), so
+//! an event read by two polls is a duplicate too. `done`
 //! is 0 while queued, 1 once its effect is committed, and 2 when it failed
 //! `MAX_ATTEMPTS` times (a dead letter, kept with its last error).
 use anyhow::{Context, Result, ensure};
@@ -76,6 +78,19 @@ CREATE TABLE IF NOT EXISTS control (
 );
 ";
 
+/// Version two: where the tracker poll resumes. One row, written in the same
+/// transaction as the deliveries the poll found, so a crash between the two
+/// cannot skip an event.
+const POLL_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS poll_cursor (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    cursor TEXT NOT NULL
+);
+";
+
+/// The newest schema version `open` migrates to.
+const VERSION: i64 = 2;
+
 /// SQL for the states of a run that has not ended.
 pub const LIVE: &str = "('queued', 'running', 'publishing')";
 
@@ -112,22 +127,26 @@ pub fn open(path: &Path) -> Result<Connection> {
     c.pragma_update(None, "foreign_keys", true)?;
     let version: i64 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
     ensure!(
-        (0..=1).contains(&version),
+        (0..=VERSION).contains(&version),
         "unsupported dispatcher database version"
     );
-    if version == 0 {
+    if version < VERSION {
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         ensure!(
-            (0..=1).contains(&version),
+            (0..=VERSION).contains(&version),
             "unsupported dispatcher database version"
         );
         if version == 0 {
             tx.execute_batch(SCHEMA)
                 .with_context(|| format!("creating the schema in {}", path.display()))?;
             tx.execute_batch(crate::bindings::SCHEMA)?;
-            tx.pragma_update(None, "user_version", 1)?;
         }
+        if version < 2 {
+            tx.execute_batch(POLL_SCHEMA)
+                .with_context(|| format!("adding the poll cursor in {}", path.display()))?;
+        }
+        tx.pragma_update(None, "user_version", VERSION)?;
         tx.commit()?;
     }
     Ok(c)

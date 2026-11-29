@@ -1,4 +1,4 @@
-//! Kod's dispatcher: tracker webhooks in, runs out. A verified delivery is
+//! Kod's dispatcher: tracker webhooks or polled events in, runs out. A verified delivery is
 //! queued in a SQLite table, admitted or refused (with the reason commented
 //! on the ticket), and started through the tool gateway. Runs move forward
 //! only; a label removal, a ticket edit or the kill switch cancels them.
@@ -7,7 +7,7 @@
 //! moving or commenting on the ticket) is written as a follow-up in the same
 //! transaction as the change, then made and retried until it succeeds. Stops
 //! go first, and a tracker that is down never holds up a stop.
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use axum::{
     Router,
     body::Bytes,
@@ -34,12 +34,14 @@ mod edits;
 mod followup;
 mod lifecycle;
 mod model_requests;
+mod poll;
 
 pub mod command;
 pub mod config;
 pub mod store;
 
 pub use config::Config;
+pub use poll::Polled;
 
 /// Attempts before a delivery or follow-up becomes a dead letter.
 pub const MAX_ATTEMPTS: i64 = 5;
@@ -1267,6 +1269,13 @@ impl Dispatcher {
 pub fn router(dispatcher: Arc<Dispatcher>) -> Router {
     Router::new()
         .route("/webhook", post(webhook))
+        .route("/command", post(cli))
+        .with_state(dispatcher)
+}
+
+/// `router` without `/webhook`, for a host that polls the tracker instead.
+pub fn command_router(dispatcher: Arc<Dispatcher>) -> Router {
+    Router::new()
         .route("/command", post(cli))
         .with_state(dispatcher)
 }

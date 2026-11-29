@@ -120,6 +120,15 @@ pub struct Delivery {
     pub event: TaskEvent,
 }
 
+/// What one poll of the tracker found: the task events since the cursor it
+/// was given, oldest first, and the cursor to give the next poll. The
+/// cursor is the adapter's own opaque text; the caller stores it as is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Polled {
+    pub deliveries: Vec<Delivery>,
+    pub cursor: String,
+}
+
 /// A webhook request as received: headers and the raw body.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Webhook {
@@ -162,6 +171,14 @@ pub trait Tracker: Send + Sync {
     /// that is not a task event (another label, another event type) is
     /// `Ok(None)`.
     fn parse_webhook(&self, request: &Webhook) -> Result<Option<Delivery>>;
+    /// Reads the task events since `cursor` over the tracker's authenticated
+    /// API, instead of waiting for webhooks. With no cursor it only marks
+    /// where to start: events from before the first poll are never replayed.
+    /// A delivery ID is the tracker's own ID for that event, so reading the
+    /// same event twice yields the same ID and the dispatcher dedups it.
+    fn poll(&self, _cursor: Option<&str>) -> Result<Polled> {
+        anyhow::bail!("tracker does not support polling")
+    }
 }
 
 pub use strict_json::parse as parse_json_unique;

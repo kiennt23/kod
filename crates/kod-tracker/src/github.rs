@@ -1,5 +1,5 @@
 use crate::{
-    Delivery, Issue, Rework, ReworkKind, State, TaskEvent, Tracker, Webhook, hmac_sha256,
+    Delivery, Issue, Polled, Rework, ReworkKind, State, TaskEvent, Tracker, Webhook, hmac_sha256,
     mapping::Mapping,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -396,11 +396,16 @@ impl GitHub {
     }
 
     fn list<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<Vec<T>> {
+        self.list_query(path, "")
+    }
+
+    /// `list` with extra query parameters, e.g. `state=all&`, each ending in `&`.
+    fn list_query<T: for<'de> Deserialize<'de>>(&self, path: &str, query: &str) -> Result<Vec<T>> {
         let mut all = Vec::new();
         for page in 1..=100 {
             let value = self.call(
                 Method::GET,
-                &format!("{path}?per_page=100&page={page}"),
+                &format!("{path}?{query}per_page=100&page={page}"),
                 None,
             )?;
             let rows: Vec<T> =
@@ -939,7 +944,14 @@ impl Tracker for GitHub {
             event,
         }))
     }
+
+    fn poll(&self, cursor: Option<&str>) -> Result<Polled> {
+        self.poll_since(cursor)
+    }
 }
+
+#[path = "github_poll.rs"]
+mod poll;
 
 #[cfg(test)]
 #[path = "github_tests.rs"]

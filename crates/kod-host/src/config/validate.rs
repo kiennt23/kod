@@ -56,6 +56,12 @@ impl FsConfig {
         let g = &self.github;
         g.product.validate()?;
         ensure!(
+            crate::config::POLL_SECONDS.contains(&g.poll_seconds),
+            "poll_seconds must be between {} and {}",
+            crate::config::POLL_SECONDS.start(),
+            crate::config::POLL_SECONDS.end()
+        );
+        ensure!(
             g.app.app_id > 0
                 && g.tracker_repository_id > 0
                 && g.tracker_installation_id > 0
