@@ -355,7 +355,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     fn github(&mut self, d: &Value, c: &mut Value, plan: &mut Plan) -> Result<Vec<String>> {
         self.section(
             "GitHub",
-            "kod works through a GitHub App installed on the product repository (and the tracker, if it is a\ndifferent one). The tool gateway runbook explains the App; `gh` commands below read the ids.",
+            "kod works through a GitHub App installed on the product repository (and the tracker, if it is a\ndifferent one). docs/github-app-setup.md walks through creating it; `gh` commands below read the ids.",
         )?;
         let repo: String = self.ask(
             "github.product.repo",

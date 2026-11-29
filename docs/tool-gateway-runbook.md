@@ -4,6 +4,8 @@
 
 ## GitHub App activation and recovery
 
+Step-by-step creation and installation: [GitHub App setup](github-app-setup.md).
+
 The owner supplies the App ID, installation ID, numeric repository ID, `owner/repo`, default branch, bot user ID, existing guard ruleset ID, and an RSA private-key path. The supported installation grants only contents/write and pull_requests/write (metadata/read is implicit). There is no PAT fallback, production API-origin override or automatic repository provisioning.
 
 Keep the key in an owner-only regular file (0600) under a private directory. Create a separate lease directory with mode 0700, on a local filesystem supporting exclusive file locks and durable rename/fsync. Use absolute paths without symlink components; on macOS use the canonical `/private/...` path for temporary directories. The adapter holds `owner.lock` for its lifetime. A second adapter cannot share the directory. Never mount or copy keys, lease files, or returned broker tokens into a sandbox, and never print their contents.

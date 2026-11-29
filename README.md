@@ -31,6 +31,7 @@ process, so they have no binary yet.
 | [Phase 1 runbook](docs/phase1-runbook.md) | kod-loop against the baseline: conformance, tuning, held-out comparison |
 | [Phase 1 overview](docs/superpowers/plans/2026-10-14-phase1-overview.md) | Sub-plans, order and status |
 | [Audit log runbook](docs/audit-runbook.md) | Checkpoints, verify, purge, off-host verifier |
+| [GitHub App setup](docs/github-app-setup.md) | Create and install the Apps kod-host needs; where each id comes from |
 | [kod-host runbook](docs/kod-host-runbook.md) | Connected host: config, serve, snapshot activate, tracker credentials, status refresh, fail-closed limits |
 | [Dispatcher runbook](docs/dispatcher-runbook.md) | Webhook setup, kill and resume, recovery |
 | [LLM gateway runbook](docs/llm-gateway-runbook.md) | Runs and prices config, budgets, failure behaviour |
