@@ -26,7 +26,7 @@ kod-host repo add --config /srv/kod/connected.json   # now or later
 
 1. the model: Anthropic API or another endpoint that serves the Messages API, then a model from a short list (prices are filled in);
 2. the API key, pasted without echo (or Enter to add it later);
-3. the sandbox image digest (found with `docker` when the image is built; Enter to add it later);
+3. the sandbox image: found with `docker` if it is already built, otherwise built for you with `docker build` from `images/sandbox/Dockerfile` (with the pinned versions in `evals/VERSIONS.md`) after a yes, and pinned by its local image id. Answer no, or without docker, to add it later;
 4. whether to connect a repository now.
 
 Everything else gets a working default: every file under the config file's directory, per-run limits of 200 requests, 2,000,000 tokens and $10, local listeners, sandbox sizes. It shows a short summary, writes the file (mode 0600, an existing file kept as `<file>.bak`), creates the directories (mode 0700) and the files it can make itself (random webhook secret and command keys, `prices.json`, the default policy and tracker mapping), lists what you still have to supply, and runs the same validation as `kod-host check`.
@@ -35,7 +35,7 @@ Everything else gets a working default: every file under the config file's direc
 
 Run `init` again at any time: it keeps every value and asks only for what is still missing. `kod-host init --advanced` walks through every value with its current default, including the optional acceptance section. The wizard never writes the acceptance authorization record; that stays the owner's decision.
 
-To fill the file in by hand instead, copy `config/connected.example.json`. The file is strict: unknown fields are refused, image references must be exact `sha256` digests, and the placeholder values (`REQUIRED OWNER VALUE`, `0`) are meant to be replaced; `kod-host check` is the authority on what is accepted. Run `kod-host check` after every edit.
+To fill the file in by hand instead, copy `config/connected.example.json`. The file is strict: unknown fields are refused, images must be pinned: a local image id (`sha256:<id>`) or a pushed `name@sha256:<digest>`, and the placeholder values (`REQUIRED OWNER VALUE`, `0`) are meant to be replaced; `kod-host check` is the authority on what is accepted. Run `kod-host check` after every edit.
 
 | Section | Holds |
 | --- | --- |

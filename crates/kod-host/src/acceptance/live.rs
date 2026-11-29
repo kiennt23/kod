@@ -867,6 +867,7 @@ pub fn provenance(config: &FsConfig) -> (Option<String>, Vec<String>) {
         .filter_map(|i| {
             i.rsplit_once("@sha256:")
                 .map(|(_, d)| format!("sha256:{d}"))
+                .or_else(|| i.starts_with("sha256:").then(|| i.clone()))
         })
         .collect();
     digests.sort();

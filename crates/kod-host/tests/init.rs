@@ -130,6 +130,8 @@ fn github_with(pem: String) -> (String, Arc<Mutex<Vec<String>>>) {
 fn options(mode: Mode, api: &str) -> Options {
     Options {
         api: api.into(),
+        // No docker in these tests unless one says so: the image is typed in.
+        docker: "/nonexistent/docker".into(),
         ..Options::new(mode)
     }
 }
@@ -610,4 +612,127 @@ fn a_failed_gh_prints_the_command_and_leaves_the_ruleset_for_later() {
         "{out}"
     );
     assert!(!result.unwrap(), "no guard yet, so not valid yet:\n{out}");
+}
+
+/// A docker that has no sandbox image (or the given inspect output) and "builds" one.
+fn fake_docker(dir: &Path, inspect: Option<&str>) -> PathBuf {
+    let docker = dir.join("docker");
+    let inspect = match inspect {
+        Some(out) => format!("echo '{out}'"),
+        None => "exit 1".into(),
+    };
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in\n  version) echo 29.0 ;;\n  image) {inspect} ;;\n  build) echo \"$@\" > '{0}/docker.args'\n    while [ \"$1\" != --iidfile ]; do shift; done\n    printf 'sha256:%s' {1} > \"$2\" ;;\nesac\n",
+        dir.display(),
+        "b".repeat(64)
+    );
+    fs::write(&docker, script).unwrap();
+    fs::set_permissions(&docker, fs::Permissions::from_mode(0o700)).unwrap();
+    docker
+}
+fn kod_source(dir: &Path) -> PathBuf {
+    let src = dir.join("kod-src");
+    fs::create_dir_all(src.join("images/sandbox")).unwrap();
+    fs::create_dir_all(src.join("evals")).unwrap();
+    fs::write(src.join("images/sandbox/Dockerfile"), "FROM scratch\n").unwrap();
+    fs::write(
+        src.join("evals/VERSIONS.md"),
+        "## Build\n\n    docker build -t kod-sandbox-rust \\\n      --build-arg RUST_VERSION=1.99.0 \\\n      --build-arg NODE_VERSION=22.23.3 \\\n      -f images/sandbox/Dockerfile .\n",
+    )
+    .unwrap();
+    src
+}
+fn init_with_docker(
+    target: &Path,
+    docker: &Path,
+    source: &Path,
+    answers: &[&str],
+) -> (anyhow::Result<bool>, String) {
+    drive(target, answers, |t, i, o| {
+        let options = Options {
+            docker: docker.to_path_buf(),
+            source: source.to_path_buf(),
+            ..options(Mode::Quick, "http://unused.invalid")
+        };
+        kod_host::init::run(t, i, o, options)
+    })
+}
+
+#[test]
+fn quick_setup_builds_the_sandbox_image_with_docker_and_pins_its_id() {
+    let (_dir, base) = host();
+    let target = base.join("connected.json");
+    let tools = base.parent().unwrap().join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    let docker = fake_docker(&tools, None);
+    let source = kod_source(&tools);
+    // Provider, model, key, "build it now?" (Enter is yes), "connect now?", "write?".
+    let (result, out) = init_with_docker(
+        &target,
+        &docker,
+        &source,
+        &["", "", "sk-test-key", "", "n", ""],
+    );
+    assert!(!result.unwrap(), "{out}");
+    let id = format!("sha256:{}", "b".repeat(64));
+    assert!(
+        out.contains(&format!("Built the sandbox image: {id}")),
+        "{out}"
+    );
+    let c = config(&target);
+    assert_eq!(c["sandbox"]["agent_image"], id);
+    assert_eq!(c["sandbox"]["collector_image"], id);
+    let args = fs::read_to_string(tools.join("docker.args")).unwrap();
+    assert!(
+        args.starts_with("build -t kod-sandbox-rust --iidfile ")
+            && args.contains("--build-arg RUST_VERSION=1.99.0 --build-arg NODE_VERSION=22.23.3")
+            && args.contains(&format!(
+                "-f {}",
+                source.join("images/sandbox/Dockerfile").display()
+            )),
+        "{args}"
+    );
+}
+
+#[test]
+fn quick_setup_takes_a_built_image_without_asking() {
+    let (_dir, base) = host();
+    let target = base.join("connected.json");
+    let tools = base.parent().unwrap().join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    let pushed = digest();
+    let docker = fake_docker(
+        &tools,
+        Some(&format!("{pushed}\nsha256:{}", "c".repeat(64))),
+    );
+    let source = kod_source(&tools);
+    // Provider, model, key, "connect now?", "write?": the image is not asked.
+    let (result, out) =
+        init_with_docker(&target, &docker, &source, &["", "", "sk-test-key", "n", ""]);
+    assert!(!result.unwrap(), "{out}");
+    assert_eq!(out.matches("> ").count(), 5, "{out}");
+    assert_eq!(config(&target)["sandbox"]["agent_image"], pushed);
+    assert!(!tools.join("docker.args").exists());
+}
+
+#[test]
+fn declining_the_build_leaves_the_image_for_later() {
+    let (_dir, base) = host();
+    let target = base.join("connected.json");
+    let tools = base.parent().unwrap().join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    let docker = fake_docker(&tools, None);
+    let source = kod_source(&tools);
+    let (result, out) = init_with_docker(
+        &target,
+        &docker,
+        &source,
+        &["", "", "sk-test-key", "n", "-", "n", ""],
+    );
+    assert!(!result.unwrap(), "{out}");
+    assert!(!tools.join("docker.args").exists());
+    assert_eq!(
+        config(&target)["sandbox"]["agent_image"],
+        "REQUIRED OWNER DIGEST"
+    );
 }

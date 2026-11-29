@@ -6,16 +6,6 @@ use std::collections::HashSet;
 fn text(path: &Path) -> Result<String> {
     Ok(String::from_utf8(read_local(path)?)?)
 }
-fn digest(value: &str) -> bool {
-    value.rsplit_once("@sha256:").is_some_and(|(name, hash)| {
-        !name.is_empty()
-            && !name.contains('@')
-            && hash.len() == 64
-            && hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
-}
 impl FsConfig {
     /// Only the directories and databases: enough to trust durable identities for safety cleanup.
     pub fn validate_paths(&self) -> Result<()> {
@@ -139,8 +129,9 @@ impl FsConfig {
         self.validate_model()?;
         let s = &self.sandbox;
         ensure!(
-            digest(&s.agent_image) && digest(&s.collector_image),
-            "sandbox image must have exact sha256 digest"
+            crate::config::pinned_image(&s.agent_image)
+                && crate::config::pinned_image(&s.collector_image),
+            "sandbox image must be pinned: sha256:<id> or name@sha256:<digest>"
         );
         ensure!(
             s.cpus.is_finite() && s.cpus > 0.0 && !s.language.trim().is_empty(),
