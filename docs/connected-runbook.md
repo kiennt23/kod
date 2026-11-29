@@ -133,7 +133,11 @@ Each invocation needs a distinct evidence directory. Docker mode is a
 test build using `connected-test-support`, local generated credentials
 and literal loopback provider fixtures. It runs the real internal
 components, agent and collector. The ordinary deployment build refuses
-Docker mode. Fixture results never count as live acceptance.
+Docker mode. Fixture results never count as live acceptance. The fixture
+GitHub only sends webhooks, so a Docker-mode config sets
+`"trigger": "webhook"` in its `github` section; preflight refuses it
+otherwise (`fixture_trigger`). Live mode works with either trigger; with
+polling, allow one `poll_seconds` more in `scenario_deadline_secs`.
 
 Live mode requires the owner-provided acceptance section and its private
 authorization record before external writes or paid calls. The record

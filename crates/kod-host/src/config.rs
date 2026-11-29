@@ -44,8 +44,7 @@ pub struct FsGithub {
     pub backup_key_file: Option<PathBuf>,
     pub agent_name: String,
     pub agent_email: String,
-    /// How task events reach the host. Absent means `webhook`, as before
-    /// polling existed; new configurations use `poll`.
+    /// How task events reach the host. Absent means `poll`.
     #[serde(default)]
     pub trigger: Trigger,
     /// Seconds between tracker polls when `trigger` is `poll`.
@@ -56,13 +55,13 @@ pub struct FsGithub {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trigger {
-    /// GitHub pushes signed webhooks to `/webhook`, which must be reachable
-    /// from the internet.
-    #[default]
-    Webhook,
     /// The host reads events itself with its tracker token; nothing on the
     /// host is public and `/webhook` is not served.
+    #[default]
     Poll,
+    /// GitHub pushes signed webhooks to `/webhook`, which must be reachable
+    /// from the internet.
+    Webhook,
 }
 pub const POLL_SECONDS: std::ops::RangeInclusive<u64> = 5..=300;
 fn default_poll_seconds() -> u64 {

@@ -246,14 +246,15 @@ fn the_example_configuration_parses_but_does_not_validate() {
     assert!(error.contains("configured path is missing"), "{error}");
 }
 #[test]
-fn trigger_defaults_to_webhook_and_polling_is_bounded() {
+fn trigger_defaults_to_poll_and_polling_is_bounded() {
     use kod_host::config::Trigger;
     let (dir, mut value) = fixture();
     let config = load(&dir, &value).unwrap();
+    assert_eq!(config.github.trigger, Trigger::Poll);
+    value["github"]["trigger"] = json!("webhook");
+    let config = load(&dir, &value).unwrap();
     assert_eq!(config.github.trigger, Trigger::Webhook);
     value["github"]["trigger"] = json!("poll");
-    let config = load(&dir, &value).unwrap();
-    assert_eq!(config.github.trigger, Trigger::Poll);
     assert_eq!(config.github.poll_seconds, 20);
     for seconds in [0, 4, 301] {
         value["github"]["poll_seconds"] = json!(seconds);
