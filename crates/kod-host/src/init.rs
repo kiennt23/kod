@@ -1786,7 +1786,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             ),
             (
                 file("/paths/approval_manifest"),
-                "Stage approved documents: connected runbook, \"Stage and activate approved documents\".",
+                "Stage the signed-off documents: kod-host snapshot stage --config CONFIG --out DIR --doc design=FILE --approval-ref REF, then kod-host snapshot activate (connected runbook, \"Stage and activate approved documents\").",
             ),
             (
                 secret("/acceptance/authorization_ref"),

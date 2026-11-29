@@ -181,7 +181,8 @@ pub fn activate_from(
     invalidate: &dyn Fn(&str) -> Result<()>,
 ) -> Result<()> {
     let active = &config.paths.approval_manifest;
-    let artifacts = Artifacts::new(active.clone(), &config.paths.policy_dir)?;
+    // With no active manifest this is the first snapshot; every later one is checked against it.
+    let artifacts = Artifacts::new_or_first(active.clone(), &config.paths.policy_dir)?;
     // The same instance remembers every active revision, so a replaced revision is refused.
     let manifest = artifacts.validate(candidate)?;
     let suffix = |s: &str| {
@@ -203,6 +204,10 @@ pub fn activate_from(
         candidate.parent().context("no staged directory")?,
         active.parent().context("no active directory")?,
     );
+    if !to.exists() {
+        std::fs::create_dir_all(to)?;
+        std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o700))?;
+    }
     // Refuse conflicting destinations before any check is invalidated or any file copied.
     for a in &manifest.artifacts {
         let dest = to.join(&a.path);
@@ -243,13 +248,56 @@ pub fn story_of_branch(branch: &str) -> Result<String> {
 
 /// The CLI entry. Open heads come from a live read of the product repository; checks are
 /// invalidated through the gates report path (token from `KOD_GITHUB_TOKEN`, as `kod-gates run`)
-/// before the manifest is replaced. Any source or invalidation error refuses.
+/// before the manifest is replaced. Any source or invalidation error refuses. The gate App is
+/// needed only when there is an open run pull request to invalidate: with none (a pilot before
+/// its first PR, or a host without the gate App yet) no check can depend on the old approvals.
 pub fn activate_cli(config: &FsConfig, candidate: &Path) -> Result<()> {
-    Artifacts::new(
+    Artifacts::new_or_first(
         config.paths.approval_manifest.clone(),
         &config.paths.policy_dir,
     )?
     .validate(candidate)?;
+    let dir = config.paths.credential_dir.join("activate");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    let product = kod_tool_gateway::github::GitHub::new(
+        config.github.product.clone(),
+        config.github.app.clone(),
+        &dir,
+    )?;
+    activate_with(config, candidate, &|| open_from(&product))
+}
+
+/// `activate_cli` over any source of open heads. The gate reporter is set up only for the first
+/// head that needs invalidating, so a refusal to set it up publishes nothing.
+pub fn activate_with(
+    config: &FsConfig,
+    candidate: &Path,
+    source: &dyn Fn() -> Result<Vec<Open>>,
+) -> Result<()> {
+    let gates = std::cell::OnceCell::new();
+    activate_from(config, candidate, source, &|head| {
+        let (gates, audit, forge) = match gates.get() {
+            Some(g) => g,
+            None => {
+                let g = gate_reporter(config)
+                    .context("an open kod pull request needs its checks invalidated")?;
+                gates.get_or_init(|| g)
+            }
+        };
+        kod_gates::invalidate(gates, audit, forge, head)
+    })
+    .context("snapshot activation refused; nothing was published")
+}
+
+/// The gate App's report path: its configuration, audit log and installation token.
+fn gate_reporter(
+    config: &FsConfig,
+) -> Result<(
+    kod_gates::Config,
+    kod_audit::AuditLog,
+    kod_gates::github::GitHub,
+)> {
     let gates: kod_gates::Config = serde_json::from_slice(
         &std::fs::read(&config.paths.gates_config).context("reading gates configuration")?,
     )
@@ -259,18 +307,7 @@ pub fn activate_cli(config: &FsConfig, candidate: &Path) -> Result<()> {
         .context("KOD_GITHUB_TOKEN must be a dedicated GitHub App installation token")?;
     let forge = kod_gates::github::GitHub::new(&gates.repo, &token)?;
     let audit = kod_audit::AuditLog::open(&config.paths.audit_db)?;
-    let dir = config.paths.credential_dir.join("activate");
-    std::fs::create_dir_all(&dir)?;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    let product = kod_tool_gateway::github::GitHub::new(
-        config.github.product.clone(),
-        config.github.app.clone(),
-        &dir,
-    )?;
-    activate_from(config, candidate, &|| open_from(&product), &|head| {
-        kod_gates::invalidate(&gates, &audit, &forge, head)
-    })
-    .context("snapshot activation refused; nothing was published")
+    Ok((gates, audit, forge))
 }
 
 fn open_from(product: &kod_tool_gateway::github::GitHub) -> Result<Vec<Open>> {

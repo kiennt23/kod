@@ -136,13 +136,47 @@ impl FsConfig {
         strict_json(&read_local(&absolute)?)
     }
     pub fn load(path: &Path) -> Result<Self> {
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()?.join(path)
-        };
-        let config: Self = strict_json(&read_local(&absolute)?)?;
+        let config = Self::parse(path)?;
         config.validate_local()?;
         Ok(config)
     }
+    /// As `load`, for the snapshot commands: the host may not have an active manifest yet.
+    pub fn load_for_snapshot(path: &Path) -> Result<Self> {
+        let config = Self::parse(path)?;
+        config.validate_before_first_snapshot()?;
+        Ok(config)
+    }
+}
+
+/// The limits and choices in effect, for `kod-host check` to show: the pilot runs on these.
+pub fn summary(c: &FsConfig) -> Vec<String> {
+    let m = &c.model;
+    let trigger = match c.github.trigger {
+        Trigger::Poll => format!(
+            "poll GitHub every {}s (no public address)",
+            c.github.poll_seconds
+        ),
+        Trigger::Webhook => "webhook (needs a public /webhook)".into(),
+    };
+    let usd = |micro: u64| format!("${}.{:02}", micro / 1_000_000, micro % 1_000_000 / 10_000);
+    vec![
+        format!(
+            "repository  {} (base {})",
+            c.github.product.repo, c.github.product.base_branch
+        ),
+        format!("trigger     {trigger}"),
+        format!("model       {} at {}", m.selected_model, m.upstream),
+        format!(
+            "per run     at most {} model requests, {} tokens, {}; {} turns, {}s wall time",
+            m.max_requests,
+            m.run_max_tokens,
+            usd(m.run_max_cost_micro_usd),
+            c.sandbox.max_turns,
+            c.sandbox.wall_seconds
+        ),
+        format!(
+            "sandbox     {} memory, {} cpus, {} disk",
+            c.sandbox.memory, c.sandbox.cpus, c.sandbox.disk
+        ),
+    ]
 }

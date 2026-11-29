@@ -88,6 +88,28 @@ fn wizard_exit(result: Result<bool>) -> ! {
 }
 #[derive(Subcommand)]
 enum Snapshot {
+    /// Stage approved documents into a new directory, with the manifest written for you.
+    Stage {
+        #[arg(long)]
+        config: PathBuf,
+        /// A new, empty directory for the staged snapshot.
+        #[arg(long)]
+        out: PathBuf,
+        /// An approved document as LINK=FILE (for example design=docs/design.md); repeat for more.
+        /// Documents already active and not named here are carried over unchanged.
+        #[arg(long = "doc", required = true)]
+        docs: Vec<kod_host::snapshot::Doc>,
+        /// Where the sign-off is recorded: an issue, PR or review link, or a ticket id.
+        #[arg(long)]
+        approval_ref: String,
+        /// Who signed off; defaults to the policy owner in people.json.
+        #[arg(long)]
+        approved_by: Option<String>,
+        /// The data class; defaults to the policy's only class.
+        #[arg(long)]
+        class: Option<String>,
+    },
+    /// Publish a staged snapshot. The gate App is needed only when kod has open pull requests.
     Activate {
         #[arg(long)]
         config: PathBuf,
@@ -151,10 +173,19 @@ fn main() -> Result<()> {
                         "no repository connected yet: run kod-host repo add --config {}",
                         config.display()
                     );
+                } else if kod_host::config::FsConfig::load_for_snapshot(&config).is_ok() {
+                    eprintln!(
+                        "no approved documents yet: stage them with kod-host snapshot stage --config {0} --out DIR --doc design=FILE --approval-ref REF,\nthen kod-host snapshot activate --config {0} --manifest DIR/manifest.json",
+                        config.display()
+                    );
                 }
                 return Err(e);
             }
+            let c = kod_host::config::FsConfig::parse(&config)?;
             println!("configuration valid");
+            for line in kod_host::config::summary(&c) {
+                println!("  {line}");
+            }
             Ok(())
         }
         Command::Init { config, advanced } => wizard_exit(kod_host::init::run(
@@ -291,9 +322,40 @@ fn main() -> Result<()> {
                 || creds.as_ref().map_or(Ok(()), |c| c.shutdown()),
             )
         }
+        Command::Snapshot(Snapshot::Stage {
+            config: path,
+            out,
+            docs,
+            approval_ref,
+            approved_by,
+            class,
+        }) => {
+            let config = kod_host::config::FsConfig::load_for_snapshot(&path)?;
+            let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let manifest = kod_host::snapshot::stage(
+                &config,
+                &out,
+                &docs,
+                &kod_host::snapshot::Approval {
+                    reference: approval_ref,
+                    by: approved_by,
+                    class,
+                    at,
+                },
+            )?;
+            println!(
+                "staged {}\nreview it, then run: kod-host snapshot activate --config {} --manifest {}",
+                manifest.display(),
+                path.display(),
+                manifest.display()
+            );
+            Ok(())
+        }
         Command::Snapshot(Snapshot::Activate { config, manifest }) => {
-            let config = kod_host::config::FsConfig::load(&config)?;
-            kod_host::records::activate_cli(&config, &manifest)
+            let config = kod_host::config::FsConfig::load_for_snapshot(&config)?;
+            kod_host::records::activate_cli(&config, &manifest)?;
+            println!("activated {}", manifest.display());
+            Ok(())
         }
     }
 }
