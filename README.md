@@ -85,6 +85,11 @@ Every machine that builds or runs Kod needs:
 
 No Kod image is published: every `kod-*` image is built locally from `images/`.
 
+`cargo build --release -p <crate>` leaves the binary in `target/release/`; run it
+from there or install it onto your PATH with `cargo install --path crates/<crate> --locked`
+(into `~/.cargo/bin`). The Kod hosts (eval, connected, gates) run on Linux; a Mac is
+fine for building and writing configs.
+
 ```sh
 # 1. Install the CLI and build the images
 cargo install --path crates/kod-eval --locked   # puts kod-eval in ~/.cargo/bin
