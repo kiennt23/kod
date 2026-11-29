@@ -719,7 +719,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     fn github(&mut self, d: &Value, c: &mut Value, plan: &mut Plan) -> Result<()> {
         self.section(
             "GitHub repository",
-            "kod opens pull requests through a GitHub App installed on the repository. If you have no App yet,\nsee docs/tool-gateway-runbook.md. You need the App ID and a private key (.pem) from the App's settings.",
+            "kod opens pull requests through a GitHub App installed on the repository. If you have no App yet,\ndocs/github-app-setup.md walks through creating it. You need the App ID and a private key (.pem) from the App's settings.",
         )?;
         let quiet = std::mem::replace(&mut self.quiet, false);
         let repo: String = self.ask(
