@@ -48,7 +48,7 @@ relationships:
 shared_paths: [Cargo.toml, Cargo.lock, docs/**]
 ```
 
-`docs/domain/<context>/model.yaml` is the spec's example plus `version: 1`. Both are parsed with unknown fields refused, duplicate keys refused, and IDs checked:
+`docs/domain/<context>/model.yaml` is the spec's example plus `version: 1`, including the tactical blocks: per aggregate an optional `repository`, `entities` and `value_objects`, and per context `services` (`id`, `name`, `does`, `uses`). Both are parsed with unknown fields refused, duplicate keys refused, and IDs checked:
 
 - every term, aggregate, invariant and event ID starts with `<context>.`; IDs are unique within their kind;
 - the model's `context` equals its directory name and is listed in the map; its `subdomain` equals the map's;
@@ -56,16 +56,19 @@ shared_paths: [Cargo.toml, Cargo.lock, docs/**]
 - relationship ends are known contexts, not the same context, and a pair appears at most once;
 - an `events` entry is `<context>.<Name>` where `Name` is in some aggregate's `events`; each context it `crosses` is known and joined to this one by a relationship;
 - `paths` and `shared_paths` are relative globs with no `..`, no leading `/`, and no empty segment; two contexts never list the same path;
-- an `avoid` word is not another term's `term` in the same context.
+- an `avoid` word is not another term's `term` in the same context;
+- type names (roots, entities, value objects, repositories, services, commands, events) start with a capital letter, and no two roots, entities, value objects, repositories or services in a context share one;
+- a service `uses` only aggregates of its own context.
 
 **Compatibility rules** (the diff reports each change with its entry ID, its kind and the contexts it affects):
 
 | Change | Kind | Affects |
 |---|---|---|
-| New term, aggregate or event; new command or event on an existing aggregate; new context with no relationships | compatible | none |
+| New term, aggregate, event or service; new command, event, entity, value object or repository on an existing aggregate; new context with no relationships | compatible | none |
 | Term `term` or `means` changed, or a new `avoid` word | breaking | its context |
 | Term `example`, `requirements` changed, or an `avoid` word removed | compatible | none |
-| Aggregate `root` changed, or a command or event removed from it | breaking | its context |
+| Aggregate `root` or `repository` changed, or a command, event, entity, value object or repository removed from it | breaking | its context |
+| Service `name`, `does` or `uses` changed | breaking | its context |
 | New invariant on an existing aggregate, or an invariant's `rule` changed or removed | breaking | its context |
 | Event gains or loses a context in `crosses` | breaking | its context and the added or removed one |
 | Any entry removed | breaking | its context |

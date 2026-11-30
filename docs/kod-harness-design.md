@@ -139,7 +139,7 @@ Requirements analysis is where the agent helps most and is trusted least. Domain
 | Ubiquitous language glossary | Requirements (G1) | One glossary per bounded context. Each term has an ID, a definition, an example, the words not to use for it, and the requirement IDs that use it. Flags terms in briefs and stories that aren't in it. | Repo, `docs/domain/<context>/model.yaml` | Product owner (meaning) and tech lead (names in code) | Yes |
 | Subdomains | Requirements (G1) | Proposes which parts of the product are core, supporting or generic, from the brief's goals. | Repo, `docs/domain/context-map.yaml` | Product owner | Yes |
 | Bounded contexts and context map | Design (G3) | Proposes contexts where a hot spot shows a term with two meanings, and the relationship between each pair (customer/supplier, conformist, anti-corruption layer, shared kernel, published language). Maps each context to its code paths. | Repo, `docs/domain/context-map.yaml` | Tech lead and product owner | Yes |
-| Aggregates and domain events | Design (G3) | For each context: aggregates with their invariants, the commands they accept and the events they emit; events that cross a context boundary are marked as contracts. | Repo, `docs/domain/<context>/model.yaml` | Tech lead | Yes |
+| Aggregates and domain events | Design (G3) | For each context: aggregates with their root, entities, value objects, repository, invariants, the commands they accept and the events they emit; domain services for logic that belongs to no single aggregate; events that cross a context boundary are marked as contracts. | Repo, `docs/domain/<context>/model.yaml` | Tech lead | Yes |
 
 The workshop itself stays human. The agent prepares the board and writes it up; it doesn't run the session or settle a hot spot. **Every hot spot ends as something specific:** a story, a glossary term, an open question in the brief, or dropped with a reason. G1 can't pass while any is open. The template completeness check counts them.
 
@@ -161,6 +161,9 @@ terms:
 aggregates:
   - id: billing.invoice
     root: Invoice
+    repository: Invoices         # loads and saves whole aggregates
+    entities: [InvoiceLine]      # reached only through the root
+    value_objects: [Money, BillingPeriod]
     invariants:
       - id: billing.invoice.total-matches-lines
         rule: The total equals the sum of its lines, in the invoice currency.
@@ -169,7 +172,14 @@ aggregates:
 events:
   - id: billing.InvoiceIssued
     crosses: [notifications]    # a contract with these contexts
+services:
+  - id: billing.pricing
+    name: PricingService
+    does: Prices one billing period with the customer's plan.
+    uses: [billing.invoice]     # aggregates of this context only
 ```
+
+These are the tactical building blocks the coder works with. Every type name the model gives (root, entity, value object, repository, service) names one thing in its context, and a service works only with its own context's aggregates: work across contexts goes through events and the context map. Factories and application services stay in code; they don't change the model's meaning.
 
 The context map (`docs/domain/context-map.yaml`) lists each context with its subdomain and owner, and each relationship with its kind and direction.
 
@@ -197,7 +207,7 @@ The bootstrap ticket is its own kind: admitted with only the scope note pinned, 
 
 | Change | Kind | Effect |
 |----|----|----|
-| A new term, aggregate, event, or context with no relationships yet | Compatible | Nothing goes stale. The manifest records the new revision as compatible with the old one |
+| A new term, aggregate, event, service, entity, value object or repository, or a context with no relationships yet | Compatible | Nothing goes stale. The manifest records the new revision as compatible with the old one |
 | Any change to an existing entry's meaning, name, paths or relationships | Breaking | The usual staleness: open PRs pinned to the old revision go back to draft, queued tickets go back to ready, linked docs are flagged |
 | A removed entry | Breaking | As above |
 | A new invariant on an existing aggregate, or a new consumer of an existing event | Breaking | As above. It adds a rule that existing code may break |

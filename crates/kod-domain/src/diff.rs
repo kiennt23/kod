@@ -14,6 +14,7 @@ pub enum Entry {
     Aggregate,
     Invariant,
     Event,
+    Service,
     Relationship,
     SharedPaths,
 }
@@ -163,6 +164,7 @@ fn contexts(out: &mut Out, old: &Domain, new: &Domain) {
         terms(out, id, before, after);
         aggregates(out, id, before, after);
         events(out, id, before, after);
+        services(out, id, before, after);
     }
     for id in new.models.keys().filter(|id| !old.models.contains_key(*id)) {
         out.push(
@@ -294,9 +296,17 @@ fn aggregates(out: &mut Out, ctx: &str, before: &Model, after: &Model) {
         if b.root != a.root {
             breaking.push(format!("root {} -> {}", b.root, a.root));
         }
+        match (&b.repository, &a.repository) {
+            (Some(x), Some(y)) if x != y => breaking.push(format!("repository {x} -> {y}")),
+            (Some(x), None) => breaking.push(format!("repository {x} removed")),
+            (None, Some(y)) => compatible.push(format!("new repository {y}")),
+            _ => {}
+        }
         for (what, before, after) in [
             ("commands", &b.commands, &a.commands),
             ("events", &b.events, &a.events),
+            ("entities", &b.entities, &a.entities),
+            ("value objects", &b.value_objects, &a.value_objects),
         ] {
             let (before, after) = (set(before), set(after));
             let gone: Vec<_> = before.difference(&after).collect();
@@ -422,4 +432,39 @@ fn relationship_index(d: &Domain) -> BTreeMap<(String, String), &crate::Relation
         .iter()
         .map(|r| (pair(&r.upstream, &r.downstream), r))
         .collect()
+}
+
+fn services(out: &mut Out, ctx: &str, before: &Model, after: &Model) {
+    let (removed, added, both) = by_id(&before.services, &after.services, |s| &s.id);
+    for s in removed {
+        out.push(
+            Entry::Service,
+            &s.id,
+            Action::Removed,
+            "service removed".into(),
+            one(ctx),
+        );
+    }
+    for s in added {
+        out.push(
+            Entry::Service,
+            &s.id,
+            Action::Added,
+            "new service".into(),
+            None,
+        );
+    }
+    for (b, a) in both {
+        let mut breaking = Vec::new();
+        if b.name != a.name {
+            breaking.push(format!("name {} -> {}", b.name, a.name));
+        }
+        if b.does != a.does {
+            breaking.push("what it does changed".to_string());
+        }
+        if set(&b.uses) != set(&a.uses) {
+            breaking.push("aggregates it uses changed".to_string());
+        }
+        changed(out, Entry::Service, &a.id, ctx, breaking, Vec::new());
+    }
 }

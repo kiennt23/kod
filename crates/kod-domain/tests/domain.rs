@@ -39,6 +39,9 @@ terms:
 aggregates:
   - id: billing.invoice
     root: Invoice
+    repository: Invoices
+    entities: [InvoiceLine]
+    value_objects: [Money, BillingPeriod]
     invariants:
       - id: billing.invoice.total-matches-lines
         rule: The total equals the sum of its lines, in the invoice currency.
@@ -47,6 +50,11 @@ aggregates:
 events:
   - id: billing.InvoiceIssued
     crosses: [notifications]
+services:
+  - id: billing.pricing
+    name: PricingService
+    does: Prices one billing period with the customer's plan.
+    uses: [billing.invoice]
 "#;
 
 const NOTIFICATIONS: &str = r#"
@@ -685,4 +693,96 @@ fn the_cli_validates_and_exits_2_on_a_breaking_diff() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn tactical_type_names_name_one_thing_and_services_stay_in_their_context() {
+    refused(
+        (
+            "billing/model.yaml",
+            "entities: [InvoiceLine]",
+            "entities: [Money]",
+        ),
+        "type name Money is both an entity of billing.invoice and a value object of billing.invoice",
+    );
+    refused(
+        (
+            "billing/model.yaml",
+            "name: PricingService",
+            "name: Invoices",
+        ),
+        "type name Invoices is both the repository of billing.invoice and service billing.pricing",
+    );
+    refused(
+        (
+            "billing/model.yaml",
+            "uses: [billing.invoice]",
+            "uses: [notifications.notice]",
+        ),
+        "which is not an aggregate of billing",
+    );
+    refused(
+        (
+            "billing/model.yaml",
+            "value_objects: [Money, BillingPeriod]",
+            "value_objects: [money]",
+        ),
+        "must be letters, digits and _, starting with a capital letter",
+    );
+    refused(
+        ("billing/model.yaml", "id: billing.pricing", "id: pricing"),
+        "service id \"pricing\" must start with billing.",
+    );
+}
+
+#[test]
+fn tactical_additions_are_compatible_and_removals_or_renames_breaking() {
+    let compatible = [
+        (|d: &mut Domain| billing(d).aggregates[0].entities.push("Adjustment".into()))
+            as fn(&mut Domain),
+        |d| {
+            billing(d).aggregates[0]
+                .value_objects
+                .push("Currency".into())
+        },
+        |d| {
+            billing(d).services.push(kod_domain::Service {
+                id: "billing.dunning".into(),
+                name: "Dunning".into(),
+                does: "Chases unpaid invoices.".into(),
+                uses: vec!["billing.invoice".into()],
+            })
+        },
+    ];
+    for edit in compatible {
+        let report = compare(&base(), &edited(edit));
+        assert!(report.compatible, "{report:#?}");
+        assert_eq!(report.changes.len(), 1);
+    }
+    let breaking = [
+        (|d: &mut Domain| billing(d).aggregates[0].entities.clear()) as fn(&mut Domain),
+        |d| {
+            billing(d).aggregates[0]
+                .value_objects
+                .retain(|v| v != "Money")
+        },
+        |d| billing(d).aggregates[0].repository = Some("InvoiceStore".into()),
+        |d| billing(d).aggregates[0].repository = None,
+        |d| billing(d).services[0].name = "Pricer".into(),
+        |d| billing(d).services[0].does = "Prices everything.".into(),
+        |d| billing(d).services[0].uses.clear(),
+        |d| {
+            billing(d).services.clear();
+        },
+    ];
+    for edit in breaking {
+        let report = compare(&base(), &edited(edit));
+        assert!(only(&report).breaking, "{report:#?}");
+        assert_eq!(report.breaking_contexts, set(&["billing"]));
+    }
+
+    let without = edited(|d| billing(d).aggregates[0].repository = None);
+    let report = compare(&without, &base());
+    assert!(report.compatible);
+    assert_eq!(only(&report).detail, "new repository Invoices");
 }

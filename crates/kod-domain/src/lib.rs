@@ -92,7 +92,17 @@ pub struct Invariant {
 #[serde(deny_unknown_fields)]
 pub struct Aggregate {
     pub id: String,
+    /// The root entity's type name.
     pub root: String,
+    /// The repository type that loads and saves whole aggregates, if the code has one.
+    #[serde(default)]
+    pub repository: Option<String>,
+    /// Entities inside the aggregate, reached only through the root.
+    #[serde(default)]
+    pub entities: Vec<String>,
+    /// Immutable values compared by value, not identity.
+    #[serde(default)]
+    pub value_objects: Vec<String>,
     #[serde(default)]
     pub invariants: Vec<Invariant>,
     #[serde(default)]
@@ -127,6 +137,22 @@ pub struct Model {
     pub aggregates: Vec<Aggregate>,
     #[serde(default)]
     pub events: Vec<Event>,
+    #[serde(default)]
+    pub services: Vec<Service>,
+}
+
+/// A domain service: domain logic that belongs to no single aggregate.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Service {
+    pub id: String,
+    /// Its type name in code.
+    pub name: String,
+    /// What it does, in the glossary's words.
+    pub does: String,
+    /// The aggregates of this context it works with, by ID.
+    #[serde(default)]
+    pub uses: Vec<String>,
 }
 
 /// A whole, validated domain directory.
@@ -386,6 +412,15 @@ fn check_model(model: &Model) -> Result<()> {
 
     let mut aggregates = BTreeSet::new();
     let mut invariants = BTreeSet::new();
+    // Every type name the model gives the code (roots, entities, value objects, repositories,
+    // services) names one thing in this context.
+    let mut types: BTreeMap<String, String> = BTreeMap::new();
+    let mut claim = |name: &str, what: String| -> Result<()> {
+        if let Some(other) = types.insert(name.to_string(), what.clone()) {
+            bail!("type name {name} is both {other} and {what}");
+        }
+        Ok(())
+    };
     let mut emitted = BTreeSet::new();
     for aggregate in &model.aggregates {
         entry_id(ctx, "aggregate", &aggregate.id)?;
@@ -395,6 +430,19 @@ fn check_model(model: &Model) -> Result<()> {
             aggregate.id
         );
         name(&aggregate.id, "root", &aggregate.root)?;
+        claim(&aggregate.root, format!("the root of {}", aggregate.id))?;
+        if let Some(repository) = &aggregate.repository {
+            name(&aggregate.id, "repository", repository)?;
+            claim(repository, format!("the repository of {}", aggregate.id))?;
+        }
+        for entity in &aggregate.entities {
+            name(&aggregate.id, "entity", entity)?;
+            claim(entity, format!("an entity of {}", aggregate.id))?;
+        }
+        for value in &aggregate.value_objects {
+            name(&aggregate.id, "value object", value)?;
+            claim(value, format!("a value object of {}", aggregate.id))?;
+        }
         for invariant in &aggregate.invariants {
             entry_id(ctx, "invariant", &invariant.id)?;
             ensure!(
@@ -418,6 +466,33 @@ fn check_model(model: &Model) -> Result<()> {
             ensure!(
                 emitted.insert(event.as_str()),
                 "event {event} is emitted by two aggregates in {ctx}"
+            );
+        }
+    }
+
+    let mut services = BTreeSet::new();
+    for service in &model.services {
+        entry_id(ctx, "service", &service.id)?;
+        ensure!(
+            services.insert(&service.id),
+            "service {} is listed twice",
+            service.id
+        );
+        name(&service.id, "name", &service.name)?;
+        claim(&service.name, format!("service {}", service.id))?;
+        text(&service.id, "does", &service.does)?;
+        let mut uses = BTreeSet::new();
+        for aggregate in &service.uses {
+            ensure!(
+                aggregates.contains(aggregate),
+                "service {} uses {aggregate}, which is not an aggregate of {ctx}: \
+                 work across contexts goes through events or the context map",
+                service.id
+            );
+            ensure!(
+                uses.insert(aggregate),
+                "service {} lists {aggregate} twice",
+                service.id
             );
         }
     }
@@ -490,14 +565,15 @@ fn entry_id<'a>(context: &str, kind: &str, id: &'a str) -> Result<&'a str> {
     Ok(rest)
 }
 
-/// A code name (aggregate root, command, event): letters and digits, starting with a letter.
+/// A type name in code (root, entity, value object, repository, service, command, event):
+/// letters, digits and `_`, starting with a capital letter.
 fn name(at: &str, field: &str, value: &str) -> Result<()> {
     ensure!(
-        value.starts_with(|c: char| c.is_ascii_alphabetic())
+        value.starts_with(|c: char| c.is_ascii_uppercase())
             && value
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
-        "{at}: {field} {value:?} must be letters, digits and _, starting with a letter"
+        "{at}: {field} {value:?} must be letters, digits and _, starting with a capital letter"
     );
     Ok(())
 }
