@@ -52,9 +52,9 @@ The diagram shows the forward path: left to right, then back along the lower row
 
 | Stage | Agent work | Deterministic controls | Gate |
 |----|----|----|----|
-| Requirements | Draft the feature brief, stories with acceptance criteria, non-functional and compliance requirements, security and abuse cases; flag gaps and conflicts | Template completeness; every requirement has an ID; data classification tag per epic | G1: PM and tech lead approve the requirements |
+| Requirements | Draft the feature brief, stories with acceptance criteria, non-functional and compliance requirements, security and abuse cases; prepare and write up event storming; draft the ubiquitous language glossary; flag gaps and conflicts | Template completeness; every requirement has an ID; no open event storming hot spots; data classification tag per epic | G1: PM and tech lead approve the requirements |
 | Plan | Turn requirements, CVE feeds and incidents into sized, ordered tickets; propose dependencies and risk class | Every ticket links a requirement ID and carries a risk class | G2: PM or lead prioritizes |
-| Design | Draft the design doc, ADRs, API contracts and data model; STRIDE / LINDDUN threat model and data-flow diagram; mitigations linked to stories | Template completeness; high-risk features require AppSec | G3: tech lead approves the design; risk owner accepts or mitigates |
+| Design | Draft the design doc, ADRs, API contracts and data model; bounded contexts, context map and aggregates; STRIDE / LINDDUN threat model and data-flow diagram; mitigations linked to stories | Template completeness; domain model schema; high-risk features require AppSec | G3: tech lead approves the design; risk owner accepts or mitigates |
 | Code | Implement in an ephemeral sandbox, small PRs, tests from the spec first | Pre-commit hooks: secret scan, lint, dependency allowlist, banned APIs; egress limited to package mirrors | None (feeds G4) |
 | Review | Separate reviewer agents for correctness, security and simplicity; comment only | SAST, SCA, license and IaC scans fail the PR | G4: human approver who did not author or prompt the change; CODEOWNERS on sensitive paths |
 | Build | Triage failures, propose fixes as new PRs | Hermetic build, SBOM, signing (Sigstore), SLSA provenance | G5: signature and provenance verified |
@@ -111,11 +111,14 @@ Each stage's outputs are the next stage's inputs and its gate's evidence: no out
 | Requirements | Non-functional and compliance requirements | Planner agent drafts; tech lead and compliance approve | Docs tool, linked by ID | Design, test agent, release |
 | Requirements | Security and abuse cases per story | Planner agent | Tracker fields | Threat modeler, test agent |
 | Requirements | Data classification per epic | Data owner | Tracker field | Policy engine (which agents and repos may touch it) |
+| Requirements | Event storming timeline and its resolved hot spots | Planner agent prepares and writes up; people run the workshop; PM owns | Repo, working material | Glossary, stories, context map |
+| Requirements | Ubiquitous language glossary per bounded context | Planner agent drafts; PM and tech lead approve (G1) | Repo, domain model | Every later stage, code names |
 | Plan | Sized, ordered tickets with dependencies | Planner agent drafts; PM or lead prioritizes (G2) | Issue tracker | Designer, coder |
 | Plan | Risk class per ticket | Tech lead | Tracker field | Policy engine, orchestrator (what may be delegated) |
 | Plan | Milestones and test strategy | Lead | Docs tool | Test agent, release |
 | Design | Design doc and ADRs | Designer agent drafts; tech lead approves (G3) | Docs tool, ADRs in repo | Coder, reviewers |
 | Design | API contracts and data model | Designer agent drafts; tech lead approves | OpenAPI and schemas in repo | Coder, test agent |
+| Design | Bounded contexts, context map, aggregates and domain events | Designer agent drafts; tech lead and PM approve (G3) | Repo, domain model | Coder, reviewers, boundary checks, threat modeler |
 | Design | Threat model and data-flow diagram | Threat modeler agent drafts; AppSec reviews | Threat model section of the design doc in the docs tool; approved snapshot in the repo | Reviewers, test agent, release agent |
 | Design | Risk decisions (accept or mitigate) | Named risk owner (G3) | Risk register entry, signed | Release gate, auditors |
 | Design | Security requirements linked to stories | Threat modeler agent | Tracker links | Coder, reviewers |

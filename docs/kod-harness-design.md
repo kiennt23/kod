@@ -6,7 +6,7 @@ Oct 12, 2026 · @Nguyen Trung Kien · Companion to [*DevSecOps SDLC with AI Agen
 
 This doc designs a harness that lets an AI agent take a ticket and hand back a pull request ready for human review. It is built first for one team of 6 engineers working in a regulated environment, and applies the lifecycle and controls from [*DevSecOps SDLC with AI Agents*](devsecops-sdlc.md) to a concrete first build.
 
-**In scope (v1, phases 0 and 1):** asynchronous PR delegation. An engineer labels a ticket, an agent works in an isolated sandbox, and a draft PR comes back for human review. Phase 1 also drafts requirements, plan and design docs for human approval (see Upstream phases).
+**In scope (v1, phases 0 and 1):** asynchronous PR delegation. An engineer labels a ticket, an agent works in an isolated sandbox, and a draft PR comes back for human review. Phase 1 also drafts requirements, plan and design docs for human approval, including a domain model built with domain-driven design (see Upstream phases and Domain-driven design).
 
 **Designed for, built later:** IDE pairing, more teams, specialist agents beyond the coder and the reviewer.
 
@@ -105,11 +105,13 @@ From phase 1 on, the harness also drafts requirements, plan and design artifacts
 |----|----|----|----|
 | Requirements | Feature brief (problem, users, goals, non-goals), non-functional requirements, compliance requirements tagged with their source rule, data classification, open questions | Google Docs | Product owner, plus compliance when a regulated rule applies |
 | Requirements | User stories with acceptance criteria, each with a requirement ID | Issue tracker | Product owner |
+| Requirements | Event storming timeline (working material, not approved), ubiquitous language glossary per bounded context, subdomains | Repo, `docs/domain/` | Product owner; tech lead for the glossary |
 | Plan | Tickets sized for delegation, dependencies and order, risk class per ticket, milestones, test strategy outline | Issue tracker | Tech lead |
 | Design | Design doc, threat model, test plan, rollout and rollback plan | Google Docs | Tech lead; security for the threat model |
 | Design | API contracts (OpenAPI), ADRs, data model and migrations | Repo | Tech lead via CODEOWNERS |
+| Design | Bounded contexts and context map; aggregates, invariants and domain events per context | Repo, `docs/domain/` | Tech lead (and product owner for the context map) via CODEOWNERS |
 
-**Requirements come from humans.** The agent structures them, finds gaps and contradictions, and asks questions. It never invents a requirement, because everything downstream builds on it.
+**Requirements come from humans.** The agent structures them, finds gaps and contradictions, and asks questions. It never invents a requirement, because everything downstream builds on it. Event storming is where most of that analysis happens (see *Domain-driven design*).
 
 **Feedback loop:**
 
@@ -125,6 +127,96 @@ From phase 1 on, the harness also drafts requirements, plan and design artifacts
 
 6.  **Learn.** A draft that was rejected or heavily rewritten goes into the eval set, and the matching skill gets updated.
 
+## Domain-driven design
+
+Requirements analysis is where the agent helps most and is trusted least. Domain-driven design (DDD) gives that help a shape: the agent does the slow work of finding events, terms and boundaries, and people decide what they mean. It also gives later stages something the design doc alone can't: a shared vocabulary and explicit boundaries that the coder must stay inside, and that a deterministic check can hold it to.
+
+**What the agent drafts, and who decides:**
+
+| Artifact | Stage | What the agent does | Home | Approver | Pinned? |
+|----|----|----|----|----|----|
+| Event storming timeline | Requirements | Before the workshop, drafts a timeline from the brief, the stories, existing code and incidents: domain events, the commands and actors behind them, policies, external systems, and *hot spots* (contradictions, undefined terms, one word used two ways, missing actors). After the workshop, writes up what the people decided. | Repo, `docs/domain/storming/<story>.md` in the domain PR | None. It is working material, owned by the product owner | No |
+| Ubiquitous language glossary | Requirements (G1) | One glossary per bounded context. Each term has an ID, a definition, an example, the words not to use for it, and the requirement IDs that use it. Flags terms in briefs and stories that aren't in it. | Repo, `docs/domain/<context>/model.yaml` | Product owner (meaning) and tech lead (names in code) | Yes |
+| Subdomains | Requirements (G1) | Proposes which parts of the product are core, supporting or generic, from the brief's goals. | Repo, `docs/domain/context-map.yaml` | Product owner | Yes |
+| Bounded contexts and context map | Design (G3) | Proposes contexts where a hot spot shows a term with two meanings, and the relationship between each pair (customer/supplier, conformist, anti-corruption layer, shared kernel, published language). Maps each context to its code paths. | Repo, `docs/domain/context-map.yaml` | Tech lead and product owner | Yes |
+| Aggregates and domain events | Design (G3) | For each context: aggregates with their invariants, the commands they accept and the events they emit; events that cross a context boundary are marked as contracts. | Repo, `docs/domain/<context>/model.yaml` | Tech lead | Yes |
+
+The workshop itself stays human. The agent prepares the board and writes it up; it doesn't run the session or settle a hot spot. **Every hot spot ends as something specific:** a story, a glossary term, an open question in the brief, or dropped with a reason. G1 can't pass while any is open. The template completeness check counts them.
+
+**Why the repo, not Google Docs.** These artifacts are structured and change entry by entry, and the code uses their names. In the repo they get the review loop that code PRs already have (draft PR, comments, CODEOWNERS approval, merge), a real diff, and no wait on the Google Workspace checks. The brief and the design doc link to them by ID. A product owner who doesn't use GitHub is the open question here (see *Open decisions*).
+
+**The domain model file** (`docs/domain/<context>/model.yaml`) is small and strict, so a program can compare two versions:
+
+```yaml
+context: billing
+subdomain: core                # from the context map, repeated for reading
+paths: [crates/billing/**]     # the code this context owns
+terms:
+  - id: billing.invoice
+    term: Invoice
+    means: A request for payment for one billing period, issued once and never edited.
+    example: "Invoice INV-2026-0042 for October"
+    avoid: [bill, statement]
+    requirements: [REQ-142]
+aggregates:
+  - id: billing.invoice
+    root: Invoice
+    invariants:
+      - id: billing.invoice.total-matches-lines
+        rule: The total equals the sum of its lines, in the invoice currency.
+    commands: [IssueInvoice, VoidInvoice]
+    events: [InvoiceIssued, InvoiceVoided]
+events:
+  - id: billing.InvoiceIssued
+    crosses: [notifications]    # a contract with these contexts
+```
+
+The context map (`docs/domain/context-map.yaml`) lists each context with its subdomain and owner, and each relationship with its kind and direction.
+
+**How it is drafted.** A story gets a *domain* ticket in planning, before its code tickets. The dispatcher runs it like any other ticket, with the domain skills (event storming, glossary, context mapping, aggregate design) instead of the coding ones, and the run's draft PR may change only `docs/domain/**`. Review comments on that PR are the feedback loop; the approvers' CODEOWNERS approval and a human merge are the sign-off. A story that changes nothing in the model (most bug fixes) skips it.
+
+**Bootstrap: the first docs for a new repo.** A new repo has no approved design or domain model, and the dispatcher admits nothing without one. Setup closes that gap by asking you what you want and having the agent draft the specs, instead of having you write them first.
+
+1.  **Init asks about intent, not the repo.** `kod-host init` (and `repo add`) asks a few questions only a person can answer: what the repo is for and who uses it, what kod should achieve first, what is off-limits, and any constraints (regulated data, deadlines). It doesn't ask what the code does; the agent reads that itself.
+
+2.  **A scope note is approved first.** Init writes your answers into a short scope note, the starter design, which you approve on the spot as today. It is the approved input that lets one run start, and nothing more.
+
+3.  **Init files a bootstrap ticket.** One tracker issue, labelled for kod, with your answers in its body and the scope note pinned. Init doesn't call a model: drafting happens in the sandbox, behind the gateway, like every other run.
+
+4.  **The agent drafts from the code and your answers.** The bootstrap run reads the repo (structure, README, names, tests, history) and opens one draft PR with a design doc, a first context map (contexts from the code's module structure, with their `paths`), a glossary per context (terms from the names in the code and your answers), and an event storming draft from the goals you gave. Where your answers and the code disagree, or a name means two things, it lists a hot spot instead of choosing.
+
+5.  **You decide, then it is the snapshot.** You resolve the hot spots in review; merging the PR is the approval, and staging it replaces the scope note as the repo's design. From then on, tickets pin the real design and domain model.
+
+The bootstrap ticket is its own kind: admitted with only the scope note pinned, risk class low, and its PR may change only `docs/` (enforced by `protected-paths`, as for domain tickets). A repo that already has a design can skip it: init offers your own file instead, as it does today.
+
+**Pinned inputs.** The tracker mapping gains a *bounded context* field. When a ticket names one or more contexts, the dispatcher adds to its required set the approved `domain/<context>` model for each, and the context map. A context the active map doesn't list refuses admission, with the reason commented. Each repo's registry entry says whether the field is required (`domain: required`) or used only when present (`domain: optional`, the default, so a repo without a model keeps working).
+
+**Snapshot.** A domain model is approved when its PR merges. The owner stages it from the merged commit like any other document (`kod-host snapshot stage --doc domain/billing=docs/domain/billing/model.yaml --approval-ref <PR link>`), and activation works as it does today. Later, the host stages domain files itself when it sees a merge that touches `docs/domain/**`. The snapshot records the commit, the PR and its approvers.
+
+**Staleness, entry by entry.** A whole-file rule would make every glossary addition stale every open PR in the context, and people would learn to ignore it. So when a new version of a domain model is activated, the harness compares it with the old one entry by entry (terms, aggregates, invariants, events, relationships), by ID:
+
+| Change | Kind | Effect |
+|----|----|----|
+| A new term, aggregate, event, or context with no relationships yet | Compatible | Nothing goes stale. The manifest records the new revision as compatible with the old one |
+| Any change to an existing entry's meaning, name, paths or relationships | Breaking | The usual staleness: open PRs pinned to the old revision go back to draft, queued tickets go back to ready, linked docs are flagged |
+| A removed entry | Breaking | As above |
+| A new invariant on an existing aggregate, or a new consumer of an existing event | Breaking | As above. It adds a rule that existing code may break |
+| A changed relationship in the context map | Breaking for the two contexts it joins | Only work pinned to those contexts goes stale |
+
+The comparison is deterministic: a program decides, not the agent and not the approver. The approver can mark a compatible version breaking (a definition reworded in a way that matters) but can't mark a breaking one compatible. `inputs-current` accepts a pinned revision when every newer approved revision of that artifact is compatible with it, so the evidence on an existing PR stays valid without a re-run.
+
+**Rework.** A coding run that needs a term the glossary lacks, or a change that would cross a context boundary the map doesn't allow, is blocked: it files a rework request against the domain model (a question or an amendment) and stops. It never invents a name or a relationship in code. That is the same rule as for requirements.
+
+**Deterministic checks**, advisory in phase 1 (a status check that reports but isn't required), required once the false-positive rate is known:
+
+- `context-scope`: fails when a PR changes files outside the `paths` of its ticket's contexts. Shared paths are listed in the context map.
+- `context-boundaries`: fails when code in one context imports another context's code with no relationship in the map, or past an anti-corruption layer. Per language, starting with Rust (module paths) and TypeScript (import paths).
+- `domain-terms`: reports new public type and module names in a context that are an *avoid* word in its glossary.
+
+`docs/domain/**` is a protected path for code tickets: only a domain ticket's PR may change it, and it needs the approvers named above.
+
+**What else it feeds.** The context's subdomain can raise a ticket's risk class through the existing path rules (a team may say core-domain changes are at least medium). Context boundaries are the first candidates for trust boundaries in the threat model's data-flow diagram. Rejected or heavily rewritten domain drafts go into the eval set, like other upstream drafts, and *rework requests against the domain model* is a metric of its own.
+
 ## Rework and staleness
 
 Any stage can send work back to an earlier one: a coding run finds an ambiguous acceptance criterion, a review shows the design can't hold, a test reveals a missing mitigation. The DevSecOps SDLC doc sets the rules (three kinds: question, amendment, re-plan). This section is how the harness carries them out.
@@ -139,9 +231,9 @@ Any stage can send work back to an earlier one: a coding run finds an ambiguous 
 
 - the question or the proposed change, with evidence (failing test, review comment, run ID)
 
-**Pinned inputs.** The ticket links the artifacts the work needs, and the dispatcher turns those links into the required set: the approved versions of the requirements, design (with its threat model) and API contracts. Every run records the required set, not just what it happened to read. The PR carries them.
+**Pinned inputs.** The ticket links the artifacts the work needs, and the dispatcher turns those links into the required set: the approved versions of the requirements, design (with its threat model), API contracts, and the domain model of each bounded context the ticket names. Every run records the required set, not just what it happened to read. The PR carries them.
 
-**Staleness.** When a new version of an artifact is approved, the harness finds everything built on the old one, by requirement ID and by pinned inputs:
+**Staleness.** When a new version of an artifact is approved, the harness finds everything built on the old one, by requirement ID and by pinned inputs. For a domain model, only a breaking change counts (see *Domain-driven design*):
 
 - Open PRs go back to draft, get a *stale* label and a comment linking the new version. A team member can reply @agent update to re-run against it.
 
@@ -243,6 +335,7 @@ The controls in Trust boundaries and the matrix below aren't reduced. Only how t
 | Test plan | Google Docs | Test plan template | Tech lead |
 | User stories, plan | Issue tracker | Story template | Product owner, tech lead |
 | API contracts, ADRs | Repo | OpenAPI, ADR template | Tech lead (CODEOWNERS) |
+| Domain model per bounded context (glossary, aggregates, events), context map | Repo, `docs/domain/` | Domain model schema | Product owner and tech lead (CODEOWNERS) |
 
 **Google Docs setup:**
 
@@ -285,7 +378,7 @@ The tracker connects to the harness in two places, so pluggability needs two pie
 
 **Adapter interface** (everything the harness core may ask of a tracker):
 
-- get_issue(id): title, body, acceptance criteria, requirement ID, risk class, reporter, linked approved versions
+- get_issue(id): title, body, acceptance criteria, requirement ID, risk class, bounded contexts, reporter, linked approved versions
 
 - comment(id, text)
 
@@ -299,7 +392,7 @@ The tracker connects to the harness in two places, so pluggability needs two pie
 
 - parse_webhook(request), which checks the signature and returns a task event or nothing
 
-**Tracker mapping** (per tracker, in the registry, no code): workflow states to standard states, custom fields to *requirement ID* and *risk class*, the trigger label, and the team group.
+**Tracker mapping** (per tracker, in the registry, no code): workflow states to standard states, custom fields to *requirement ID*, *risk class* and *bounded context*, the trigger label, and the team group.
 
 **Rules:**
 
@@ -764,6 +857,10 @@ Decisions taken in the phase 1 plans and code that the sections above do not sta
 - [ ] Vendor terms: confirm with each vendor that automated use of a business seat is allowed
 
 - [ ] Which plans the team has (Claude, ChatGPT, Cursor)
+
+- [ ] Domain model approval when the product owner isn't on GitHub: a tracker transition that carries the model's commit, as for docs without Approvals
+
+- [ ] When `context-scope` and `context-boundaries` become required checks, and for which languages first
 
 **Decided:**
 

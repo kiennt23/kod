@@ -14,7 +14,8 @@ tracker adapter is built. Sub-plan 6b-a adds the real GitHub App broker and
 Forge and the connected host (6b-b) is implemented. Acceptance (6b-c) has
 the `kod-host accept` command, evidence contract and a Docker conformance
 subset; the full Docker suite and live acceptance remain pending.
-Sub-plan 9 (upstream doc drafting) is not started. The
+Sub-plans 9 (upstream doc drafting) and 10 (domain model, DDD) are not
+started. The
 per-sub-plan table is in the
 [phase 1 overview](docs/superpowers/plans/2026-10-14-phase1-overview.md).
 The dispatcher and the tool gateway are libraries until 6b wires them into a
