@@ -558,6 +558,10 @@ impl Service {
         let trace = parts.trace.clone();
         let t = |p: &str| trace(p);
         let (cfg, tr) = (config.clone(), parts.tracker.clone());
+        let known_contexts: kod_dispatcher::KnownContexts = {
+            let artifacts = parts.artifacts.clone();
+            Arc::new(move || artifacts.known_contexts())
+        };
         let parts2 = Parts {
             trace: trace.clone(),
             ..parts
@@ -599,7 +603,8 @@ impl Service {
             tr("dispatcher");
             let mut d =
                 kod_dispatcher::Dispatcher::open(dcfg, &db, Ok(policy), audit, tracker, gateway)?
-                    .with_admission_guard(guard);
+                    .with_admission_guard(guard)
+                    .with_known_contexts(known_contexts);
             for (login, key) in cli_keys {
                 d = d.with_cli_key(&login, &key);
             }

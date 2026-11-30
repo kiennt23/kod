@@ -60,9 +60,57 @@ pub struct Issue {
     pub reporter: String,
     /// Links to the approved artifact versions the issue pins.
     pub approved_versions: Vec<String>,
+    /// The bounded contexts the ticket works in, from the mapped field; empty when the field
+    /// is unmapped or unset. Each adds that context's approved domain model to the required set.
+    #[serde(default)]
+    pub contexts: Vec<String>,
     /// Keys of the issues linked to this one, e.g. its rework requests.
     pub links: Vec<String>,
     pub state: State,
+}
+
+/// The approved-document link of a bounded context's domain model.
+pub fn domain_link(context: &str) -> String {
+    format!("domain/{context}")
+}
+
+/// The approved-document link of the context map.
+pub const CONTEXT_MAP_LINK: &str = "domain/context-map";
+
+impl Issue {
+    /// Every approved document a run on this ticket must pin: the linked versions, then for a
+    /// ticket that names bounded contexts, each context's model and the context map.
+    pub fn required_links(&self) -> Vec<String> {
+        let mut links = self.approved_versions.clone();
+        let mut contexts: Vec<&String> = self.contexts.iter().collect();
+        contexts.sort();
+        contexts.dedup();
+        let domain = contexts
+            .into_iter()
+            .map(|c| domain_link(c))
+            .chain((!self.contexts.is_empty()).then(|| CONTEXT_MAP_LINK.to_string()));
+        for link in domain {
+            if !links.contains(&link) {
+                links.push(link);
+            }
+        }
+        links
+    }
+}
+
+/// A bounded context name as a ticket gives it: refused unless it is a valid context ID, so a
+/// typo never becomes a document link. Whether the context exists is the dispatcher's check.
+pub fn check_context(context: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !context.is_empty()
+            && context.len() <= 48
+            && context.starts_with(|c: char| c.is_ascii_lowercase())
+            && context
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+        "bounded context {context:?} must be lowercase letters, digits and -, starting with a letter"
+    );
+    Ok(())
 }
 
 /// The kind of a rework request.

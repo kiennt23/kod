@@ -21,6 +21,7 @@ kod-eval = { path = "../kod-eval" }
 kod-loop = { path = "../kod-loop" }
 kod-llm-proxy = { path = "../kod-llm-proxy" }
 kod-dispatcher = { path = "../kod-dispatcher" }
+kod-domain = { path = "../kod-domain" }
 kod-tracker = { path = "../kod-tracker" }
 kod-tool-gateway = { path = "../kod-tool-gateway" }
 kod-gates = { path = "../kod-gates" }

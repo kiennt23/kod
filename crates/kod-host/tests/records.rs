@@ -520,3 +520,119 @@ fn the_first_snapshot_can_be_staged_and_activated() {
     )
     .unwrap();
 }
+
+const MAP: &str =
+    "version: 1\ncontexts:\n  - id: billing\n    subdomain: core\n    owner: kiennt23\n";
+const BILLING: &str = "version: 1\ncontext: billing\nsubdomain: core\npaths: [\"crates/billing/**\"]\nterms:\n  - id: billing.invoice\n    term: Invoice\n    means: A request for payment.\n";
+
+fn domain_docs(w: &World, files: &[(&str, &str, &str)]) -> Vec<kod_host::snapshot::Doc> {
+    let src = w.root.join("domain-src");
+    std::fs::create_dir_all(&src).unwrap();
+    files
+        .iter()
+        .map(|(link, name, text)| {
+            std::fs::write(src.join(name), text).unwrap();
+            format!("{link}={}", src.join(name).display())
+                .parse()
+                .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn stage_takes_domain_links_and_admission_reads_their_contexts() {
+    let w = world();
+    let docs = domain_docs(
+        &w,
+        &[
+            ("domain/context-map", "context-map.yaml", MAP),
+            ("domain/billing", "model.yaml", BILLING),
+        ],
+    );
+    let manifest =
+        kod_host::snapshot::stage(&w.config, &w.root.join("d1"), &docs, &approval("PR #9"))
+            .unwrap();
+    let staged: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    let billing = staged["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["link"] == "domain/billing")
+        .unwrap()
+        .clone();
+    let revision = billing["revision"].as_str().unwrap();
+    assert!(revision.starts_with("domain-billing-"), "{revision}");
+    assert_eq!(billing["path"], format!("{revision}.yaml"));
+    records::activate_with(&w.config, &manifest, &|| Ok(vec![])).unwrap();
+    let artifacts = kod_host::artifacts::Artifacts::new(
+        w.config.paths.approval_manifest.clone(),
+        &w.config.paths.policy_dir,
+    )
+    .unwrap();
+    assert_eq!(
+        artifacts.known_contexts().unwrap(),
+        ["billing".to_string()].into()
+    );
+    // A ticket in billing pins its model and the map next to its linked documents.
+    let issue = kod_tracker::Issue {
+        key: "S-1".into(),
+        title: String::new(),
+        body: String::new(),
+        acceptance_criteria: vec![],
+        requirement_id: None,
+        risk_class: None,
+        reporter: "po".into(),
+        approved_versions: vec!["design".into()],
+        contexts: vec!["billing".into()],
+        links: vec![],
+        state: kod_tracker::State::Ready,
+    };
+    let (pins, _) = artifacts.pins(&issue.required_links()).unwrap();
+    assert_eq!(
+        pins.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["design", "domain/billing", "domain/context-map"]
+    );
+}
+
+#[test]
+fn stage_refuses_domain_documents_that_are_not_one_valid_model() {
+    let w = world();
+    let refused = |files: &[(&str, &str, &str)], expect: &str, out: &str| {
+        let docs = domain_docs(&w, files);
+        let err = kod_host::snapshot::stage(&w.config, &w.root.join(out), &docs, &approval("PR"))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains(expect), "{err:#}");
+    };
+    refused(
+        &[("domain/billing", "m.yaml", BILLING)],
+        "need the context map",
+        "a",
+    );
+    refused(
+        &[("domain/context-map", "c.yaml", MAP)],
+        "context billing is in the context map but has no billing/model.yaml",
+        "b",
+    );
+    refused(
+        &[
+            ("domain/context-map", "c.yaml", MAP),
+            ("domain/billing", "m.yaml", BILLING),
+            ("domain/ledger", "l.yaml", BILLING),
+        ],
+        "domain/ledger holds the model of context billing",
+        "c",
+    );
+    refused(
+        &[("domain/context-map", "c.yaml", "version: 1\ncontexts: []\n")],
+        "lists no contexts",
+        "d",
+    );
+    for bad in ["domain/Billing=x", "domain/=x", "domain/a/b=x", "other/x=x"] {
+        assert!(bad.parse::<kod_host::snapshot::Doc>().is_err(), "{bad}");
+    }
+    assert!(
+        "domain/context-map=x"
+            .parse::<kod_host::snapshot::Doc>()
+            .is_ok()
+    );
+}

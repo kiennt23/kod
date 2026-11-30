@@ -184,6 +184,25 @@ impl Artifacts {
     }
 }
 
+impl Artifacts {
+    /// The bounded contexts the active approved context map lists. An error when the map is not
+    /// approved or doesn't parse; admission then refuses tickets that name contexts.
+    pub fn known_contexts(&self) -> Result<BTreeSet<String>> {
+        let map = self
+            .current_manifest()?
+            .artifacts
+            .into_iter()
+            .find(|a| a.link == kod_tracker::CONTEXT_MAP_LINK)
+            .context("no approved context map")?;
+        let text = Docs::read(self, &map.revision)?.text;
+        Ok(kod_domain::parse_map(kod_tracker::CONTEXT_MAP_LINK, &text)?
+            .contexts
+            .into_iter()
+            .map(|c| c.id)
+            .collect())
+    }
+}
+
 fn chrono_timestamp(text: &str) -> bool {
     chrono::DateTime::parse_from_rfc3339(text).is_ok()
 }

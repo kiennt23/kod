@@ -163,6 +163,7 @@ fn issue_json(i: &Issue) -> Value {
         "requirement_id": i.requirement_id,
         "risk_class": i.risk_class,
         "approved_versions": i.approved_versions,
+        "contexts": i.contexts,
         "links": i.links,
         "state": i.state.name(),
     })
@@ -532,7 +533,7 @@ impl Gateway {
             issue.title, run.ticket, run.id, a.name, a.email
         );
         let pinned: String = issue
-            .approved_versions
+            .required_links()
             .iter()
             .map(|v| format!("- {v}\n"))
             .collect();

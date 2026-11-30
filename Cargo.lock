@@ -1032,6 +1032,7 @@ dependencies = [
  "hmac",
  "kod-audit",
  "kod-dispatcher",
+ "kod-domain",
  "kod-eval",
  "kod-gates",
  "kod-host",

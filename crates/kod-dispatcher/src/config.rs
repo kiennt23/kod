@@ -12,9 +12,13 @@ pub struct Config {
     /// GitHub logins, lower-cased.
     pub owner: String,
     pub backup: Option<String>,
+    /// Whether a ticket must name its bounded contexts (`"domain": "required"`). The default,
+    /// `optional`, uses them only when present, so a repo without a domain model keeps working.
+    pub domain_required: bool,
 }
 
 const KEYS: [&str; 3] = ["repo", "owner", "backup"];
+const OPTIONAL: [&str; 1] = ["domain"];
 
 fn login(v: &Value, key: &str) -> Result<String> {
     match v.as_str() {
@@ -35,7 +39,10 @@ impl Config {
         let obj = v
             .as_object()
             .context("the dispatcher config must be an object")?;
-        if let Some(k) = obj.keys().find(|k| !KEYS.contains(&k.as_str())) {
+        if let Some(k) = obj
+            .keys()
+            .find(|k| !KEYS.contains(&k.as_str()) && !OPTIONAL.contains(&k.as_str()))
+        {
             bail!("unknown key {k:?}");
         }
         if let Some(k) = KEYS.iter().find(|k| !obj.contains_key(**k)) {
@@ -61,10 +68,17 @@ impl Config {
         if backup.as_ref() == Some(&owner) {
             bail!("backup must be someone other than the owner");
         }
+        let domain_required = match obj.get("domain") {
+            None => false,
+            Some(v) if v == "optional" => false,
+            Some(v) if v == "required" => true,
+            Some(v) => bail!("domain must be \"required\" or \"optional\", got {v}"),
+        };
         Ok(Config {
             repo: repo.to_owned(),
             owner,
             backup,
+            domain_required,
         })
     }
 

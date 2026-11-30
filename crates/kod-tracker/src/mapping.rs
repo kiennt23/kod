@@ -16,6 +16,8 @@ pub struct Mapping {
     /// The custom field holding the requirement ID.
     pub requirement_id_field: String,
     pub risk_class_field: String,
+    /// The custom field holding the ticket's bounded contexts, if the tracker has one.
+    pub bounded_context_field: Option<String>,
     pub trigger_label: String,
     pub team_group: String,
 }
@@ -55,10 +57,11 @@ impl Mapping {
                 target.entry(s).or_insert(w);
             }
         }
-        let fields = exact_keys(
+        let fields = keys(
             &format!("{at}: fields"),
             &o["fields"],
             &["requirement_id", "risk_class"],
+            &["bounded_context"],
         )?;
         let requirement_id_field = name(
             &format!("{at}: fields.requirement_id"),
@@ -68,12 +71,23 @@ impl Mapping {
         if requirement_id_field == risk_class_field {
             bail!("{at}: fields.requirement_id and fields.risk_class are the same field");
         }
+        let bounded_context_field = fields
+            .get("bounded_context")
+            .map(|v| name(&format!("{at}: fields.bounded_context"), v))
+            .transpose()?;
+        if bounded_context_field
+            .as_ref()
+            .is_some_and(|f| f == &requirement_id_field || f == &risk_class_field)
+        {
+            bail!("{at}: fields.bounded_context is the same field as another mapped field");
+        }
         Ok(Mapping {
             tracker: name(&format!("{at}: tracker"), &o["tracker"])?,
             standard,
             target,
             requirement_id_field,
             risk_class_field,
+            bounded_context_field,
             trigger_label: name(&format!("{at}: trigger_label"), &o["trigger_label"])?,
             team_group: name(&format!("{at}: team_group"), &o["team_group"])?,
         })
@@ -105,13 +119,26 @@ fn name(at: &str, v: &Value) -> Result<String> {
 
 /// An object with exactly these keys.
 fn exact_keys<'a>(at: &str, v: &'a Value, keys: &[&str]) -> Result<&'a Map<String, Value>> {
+    self::keys(at, v, keys, &[])
+}
+
+/// An object with all of `required`, any of `optional`, and nothing else.
+fn keys<'a>(
+    at: &str,
+    v: &'a Value,
+    required: &[&str],
+    optional: &[&str],
+) -> Result<&'a Map<String, Value>> {
     let o = v
         .as_object()
         .with_context(|| format!("{at} must be an object"))?;
-    if let Some(k) = o.keys().find(|k| !keys.contains(&k.as_str())) {
+    if let Some(k) = o
+        .keys()
+        .find(|k| !required.contains(&k.as_str()) && !optional.contains(&k.as_str()))
+    {
         bail!("{at}: unexpected key {k}");
     }
-    if let Some(k) = keys.iter().find(|k| !o.contains_key(**k)) {
+    if let Some(k) = required.iter().find(|k| !o.contains_key(**k)) {
         bail!("{at}: missing key {k}");
     }
     Ok(o)

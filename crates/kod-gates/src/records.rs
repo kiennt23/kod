@@ -51,7 +51,9 @@ impl Tracker for HostRecords {
             requirement_id: None,
             risk_class: None,
             reporter: snapshot.requester,
+            // The host already expanded the required set (`Issue::required_links`).
             approved_versions: snapshot.required,
+            contexts: vec![],
             links: vec![],
             state: State::InReview,
         })

@@ -24,7 +24,7 @@ pub const FAKE_MAPPING: &str = r#"{
     "blocked": ["Waiting"],
     "done": ["Closed"]
   },
-  "fields": {"requirement_id": "req", "risk_class": "risk"},
+  "fields": {"requirement_id": "req", "risk_class": "risk", "bounded_context": "contexts"},
   "trigger_label": "kod",
   "team_group": "kod-team"
 }"#;
@@ -164,6 +164,12 @@ impl Tracker for FakeTracker {
             acceptance_criteria: i.acceptance_criteria,
             reporter: i.reporter,
             approved_versions: i.approved_versions,
+            contexts: contexts(
+                self.mapping
+                    .bounded_context_field
+                    .as_ref()
+                    .and_then(|f| i.fields.get(f)),
+            )?,
             links: i.links,
             state,
         })
@@ -282,6 +288,20 @@ impl Tracker for FakeTracker {
         };
         Ok(event.map(|event| Delivery { id, event }))
     }
+}
+
+/// The fake keeps a ticket's bounded contexts in one field, comma-separated.
+fn contexts(field: Option<&String>) -> Result<Vec<String>> {
+    field
+        .map(|f| {
+            f.split(',')
+                .map(|c| c.trim().to_string())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| crate::check_context(&c).map(|()| c))
+        .collect()
 }
 
 /// A fake tracker with one story, one team member, and the sandbox that

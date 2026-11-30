@@ -10,6 +10,7 @@ fn a_valid_config_loads_with_logins_lower_cased() {
             repo: "acme/app".into(),
             owner: "kiennt23".into(),
             backup: Some("bob-2".into()),
+            domain_required: false,
         }
     );
     assert!(c.may_always_stop(" KIENNT23 "));
@@ -30,6 +31,10 @@ fn a_bad_config_does_not_load() {
         (
             r#"{"repo": "acme/app", "owner": "k", "backup": null, "wip": 2}"#,
             "unknown key \"wip\"",
+        ),
+        (
+            r#"{"repo": "acme/app", "owner": "k", "backup": null, "domain": "sometimes"}"#,
+            "domain must be",
         ),
         (
             r#"{"repo": "Acme/App", "owner": "k", "backup": null}"#,
@@ -76,4 +81,17 @@ fn load_names_the_file() {
     std::fs::write(&path, "{}").unwrap();
     let e = format!("{:#}", Config::load(&path).unwrap_err());
     assert!(e.contains("dispatcher.json"), "{e}");
+}
+
+#[test]
+fn domain_is_optional_unless_required() {
+    let base = r#"{"repo": "acme/app", "owner": "k", "backup": null"#;
+    for (extra, required) in [
+        ("", false),
+        (r#", "domain": "optional""#, false),
+        (r#", "domain": "required""#, true),
+    ] {
+        let c = Config::parse(&format!("{base}{extra}}}")).unwrap();
+        assert_eq!(c.domain_required, required, "{extra}");
+    }
 }
