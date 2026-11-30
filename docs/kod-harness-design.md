@@ -175,6 +175,20 @@ The context map (`docs/domain/context-map.yaml`) lists each context with its sub
 
 **How it is drafted.** A story gets a *domain* ticket in planning, before its code tickets. The dispatcher runs it like any other ticket, with the domain skills (event storming, glossary, context mapping, aggregate design) instead of the coding ones, and the run's draft PR may change only `docs/domain/**`. Review comments on that PR are the feedback loop; the approvers' CODEOWNERS approval and a human merge are the sign-off. A story that changes nothing in the model (most bug fixes) skips it.
 
+**Bootstrap: the first docs for a new repo.** A new repo has no approved design or domain model, and the dispatcher admits nothing without one. Setup closes that gap by asking you what you want and having the agent draft the specs, instead of having you write them first.
+
+1.  **Init asks about intent, not the repo.** `kod-host init` (and `repo add`) asks a few questions only a person can answer: what the repo is for and who uses it, what kod should achieve first, what is off-limits, and any constraints (regulated data, deadlines). It doesn't ask what the code does; the agent reads that itself.
+
+2.  **A scope note is approved first.** Init writes your answers into a short scope note, the starter design, which you approve on the spot as today. It is the approved input that lets one run start, and nothing more.
+
+3.  **Init files a bootstrap ticket.** One tracker issue, labelled for kod, with your answers in its body and the scope note pinned. Init doesn't call a model: drafting happens in the sandbox, behind the gateway, like every other run.
+
+4.  **The agent drafts from the code and your answers.** The bootstrap run reads the repo (structure, README, names, tests, history) and opens one draft PR with a design doc, a first context map (contexts from the code's module structure, with their `paths`), a glossary per context (terms from the names in the code and your answers), and an event storming draft from the goals you gave. Where your answers and the code disagree, or a name means two things, it lists a hot spot instead of choosing.
+
+5.  **You decide, then it is the snapshot.** You resolve the hot spots in review; merging the PR is the approval, and staging it replaces the scope note as the repo's design. From then on, tickets pin the real design and domain model.
+
+The bootstrap ticket is its own kind: admitted with only the scope note pinned, risk class low, and its PR may change only `docs/` (enforced by `protected-paths`, as for domain tickets). A repo that already has a design can skip it: init offers your own file instead, as it does today.
+
 **Pinned inputs.** The tracker mapping gains a *bounded context* field. When a ticket names one or more contexts, the dispatcher adds to its required set the approved `domain/<context>` model for each, and the context map. A context the active map doesn't list refuses admission, with the reason commented. Each repo's registry entry says whether the field is required (`domain: required`) or used only when present (`domain: optional`, the default, so a repo without a model keeps working).
 
 **Snapshot.** A domain model is approved when its PR merges. The owner stages it from the merged commit like any other document (`kod-host snapshot stage --doc domain/billing=docs/domain/billing/model.yaml --approval-ref <PR link>`), and activation works as it does today. Later, the host stages domain files itself when it sees a merge that touches `docs/domain/**`. The snapshot records the commit, the PR and its approvers.
