@@ -188,3 +188,76 @@ fn run(
     }
     reads
 }
+
+/// The heads of kod's open run pull requests (`agent/...` branches), read with a short-lived
+/// token limited to `repo` and `pull_requests: read`, revoked at the end. Any failure is an
+/// error, so a snapshot is never activated on a partial read.
+pub fn open_run_heads(
+    base: &str,
+    app_id: u64,
+    key: &Path,
+    repo: &str,
+    installation: u64,
+) -> Result<Vec<crate::records::Open>> {
+    let app = kod_tool_gateway::github::AppCredentials {
+        app_id,
+        private_key: key.to_path_buf(),
+    };
+    let jwt = app
+        .jwt(chrono::Utc::now().timestamp())
+        .map_err(|_| anyhow::anyhow!("the App key could not be read"))?;
+    let jwt = format!("Bearer {}", jwt.expose());
+    let api = Api {
+        base: base.trim_end_matches('/').to_string(),
+        http: reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()?,
+    };
+    let name = repo.split_once('/').map(|(_, n)| n).unwrap_or(repo);
+    let (status, body) = api.call(
+        reqwest::Method::POST,
+        &format!("/app/installations/{installation}/access_tokens"),
+        &jwt,
+        Some(json!({"repositories": [name], "permissions": {"pull_requests": "read"}})),
+    )?;
+    if status != 201 {
+        bail!(explain("making a read-only token", status));
+    }
+    let token = format!(
+        "token {}",
+        body["token"].as_str().context("GitHub returned no token")?
+    );
+    let read = (|| -> Result<Vec<crate::records::Open>> {
+        let mut heads = Vec::new();
+        for page in 1..=100 {
+            let (status, body) = api.call(
+                reqwest::Method::GET,
+                &format!("/repos/{repo}/pulls?state=open&per_page=100&page={page}"),
+                &token,
+                None,
+            )?;
+            if status != 200 {
+                bail!(explain("listing open pull requests", status));
+            }
+            let pulls = body.as_array().context("GitHub returned no pull list")?;
+            for pull in pulls {
+                let branch = pull["head"]["ref"].as_str().unwrap_or_default();
+                if branch.starts_with("agent/") {
+                    heads.push(crate::records::Open {
+                        story: crate::records::story_of_branch(branch)?,
+                        head: pull["head"]["sha"]
+                            .as_str()
+                            .context("GitHub returned a pull request without a head")?
+                            .to_string(),
+                    });
+                }
+            }
+            if pulls.len() < 100 {
+                return Ok(heads);
+            }
+        }
+        bail!("too many open pull requests to read")
+    })();
+    let _ = api.call(reqwest::Method::DELETE, "/installation/token", &token, None);
+    read
+}

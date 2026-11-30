@@ -106,6 +106,10 @@ fn github_with(pem: String) -> (String, Arc<Mutex<Vec<String>>>) {
                 "GET /repos/acme/bare" => (200, json!({"id": 12, "default_branch": "main"})),
                 "GET /repos/acme/bare/rulesets" => (200, json!([])),
                 "DELETE /installation/token" => (204, Value::Null),
+                "GET /repos/acme/app/pulls?state=open&per_page=100&page=1" => (
+                    200,
+                    json!([{"head": {"ref": "feature/x", "sha": "a".repeat(40)}}]),
+                ),
                 "POST /app-manifests/fixturecode/conversions" if !pem.is_empty() => (
                     201,
                     json!({"id": 5, "slug": "kod-test", "pem": pem, "html_url": "https://github.com/apps/kod-test", "webhook_secret": null}),
@@ -734,5 +738,58 @@ fn declining_the_build_leaves_the_image_for_later() {
     assert_eq!(
         config(&target)["sandbox"]["agent_image"],
         "REQUIRED OWNER DIGEST"
+    );
+}
+
+#[test]
+fn repo_add_approves_and_activates_a_starter_design_on_a_new_host() {
+    let (_dir, base) = host();
+    fs::remove_file(base.join("snapshots/manifest.json")).unwrap();
+    let target = base.join("connected.json");
+    quick_setup(&target);
+    let (api, seen) = github();
+    let pem = base.parent().unwrap().join("downloads/app.pem");
+    // ... then "add the first one now?", the starter path, and "do you approve it?".
+    let (result, out) = repo_add(
+        &target,
+        &api,
+        &[
+            "Acme/App",
+            "n",
+            "5",
+            pem.to_str().unwrap(),
+            "",
+            "kiennt23",
+            "",
+            "",
+            "",
+            "",
+        ],
+    );
+    assert!(result.unwrap(), "{out}");
+    assert!(out.contains("Approved and activated"), "{out}");
+    assert!(out.contains("configuration valid"), "{out}");
+    let design = fs::read_to_string(base.join("design.md")).unwrap();
+    assert!(design.starts_with("# acme/app: design for kod"), "{design}");
+    let active: Value =
+        serde_json::from_slice(&fs::read(base.join("snapshots/manifest.json")).unwrap()).unwrap();
+    let doc = &active["artifacts"][0];
+    assert_eq!(doc["link"], "design");
+    assert_eq!(doc["approved_by"], "kiennt23");
+    assert!(
+        doc["approval_ref"]
+            .as_str()
+            .unwrap()
+            .starts_with("kod-host init, confirmed by kiennt23 at "),
+        "{doc}"
+    );
+    assert_eq!(mode(&base.join("snapshots")), 0o700);
+    // The open pull requests were read (none of them kod's) before anything was published.
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.starts_with("GET /repos/acme/app/pulls?state=open")),
+        "{seen:?}"
     );
 }

@@ -7,7 +7,7 @@
 # nodejs.org (checked against its SHASUMS256.txt; distribution Node.js is too
 # old), and cargo-nextest only when NEXTEST_VERSION is set (Rust images).
 # EXTRA_PACKAGES is for test images.
-ARG RUST_VERSION
+ARG RUST_VERSION=1.99.0
 ARG BASE=debian:bookworm-slim
 
 FROM rust:${RUST_VERSION}-slim-bookworm AS loop
