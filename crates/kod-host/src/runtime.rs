@@ -100,12 +100,8 @@ impl RunSlot {
 
 pub fn stopped_reader(path: PathBuf) -> Stopped {
     Arc::new(move |run| {
-        let c = rusqlite::Connection::open_with_flags(
-            &path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        c.busy_timeout(Duration::from_millis(50))?;
-        kod_dispatcher::store::stopped(&c, run)
+        let c = kod_dispatcher::store::open_read_only(&path)?;
+        kod_dispatcher::store::stopped(&c, run).context("reading whether the run was stopped")
     })
 }
 
@@ -170,10 +166,7 @@ impl Runtime {
         let Some(seq) = kod_dispatcher::store::seq_of(run) else {
             return Ok(false);
         };
-        let c = rusqlite::Connection::open_with_flags(
-            &self.config.paths.dispatcher_db,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
+        let c = kod_dispatcher::store::open_read_only(&self.config.paths.dispatcher_db)?;
         Ok(c.query_row(
             "SELECT EXISTS(SELECT 1 FROM run_bindings WHERE run_seq=?1)",
             [seq],

@@ -79,8 +79,7 @@ impl Binding {
     }
 
     pub fn load(db: &Path, run: &str) -> Result<Self> {
-        let c =
-            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let c = kod_dispatcher::store::open_read_only(db)?;
         let value = kod_dispatcher::store::binding(&c, run)?;
         let binding: Self =
             serde_json::from_value(value).context("invalid stored execution binding")?;

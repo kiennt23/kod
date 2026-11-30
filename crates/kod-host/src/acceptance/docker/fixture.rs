@@ -159,7 +159,7 @@ impl Fixture {
         let end = tokio::time::Instant::now()
             + Duration::from_secs(self.config.sandbox.wall_seconds + 30);
         loop {
-            let conn = kod_dispatcher::store::open(&self.config.paths.dispatcher_db)?;
+            let conn = kod_dispatcher::store::open_read_only(&self.config.paths.dispatcher_db)?;
             let mut st = conn.prepare("SELECT seq,state FROM runs ORDER BY seq DESC LIMIT 1")?;
             let found = st
                 .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
@@ -174,8 +174,14 @@ impl Fixture {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+    /// Why `run` ended, as the dispatcher recorded it.
+    pub fn run_reason(&self, run: &str) -> Result<String> {
+        let seq = kod_dispatcher::store::seq_of(run).context("run id")?;
+        let conn = kod_dispatcher::store::open_read_only(&self.config.paths.dispatcher_db)?;
+        Ok(conn.query_row("SELECT reason FROM runs WHERE seq=?1", [seq], |r| r.get(0))?)
+    }
     pub fn audit(&self) -> Result<Vec<(u64, String)>> {
-        let c = rusqlite::Connection::open(&self.config.paths.audit_db)?;
+        let c = audit_reader(&self.config.paths.audit_db)?;
         let mut s = c.prepare("SELECT seq,payload FROM audit ORDER BY seq")?;
         let rows = s
             .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
@@ -184,6 +190,12 @@ impl Fixture {
             .map(|(n, p)| Ok((u64::try_from(n)?, p)))
             .collect()
     }
+}
+/// The audit store for the suite's own reads, waiting for its writers like they wait for each other.
+pub fn audit_reader(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
+    let c = rusqlite::Connection::open(path)?;
+    c.busy_timeout(kod_audit::BUSY_TIMEOUT)?;
+    Ok(c)
 }
 pub fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;

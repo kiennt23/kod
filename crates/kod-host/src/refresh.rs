@@ -149,10 +149,7 @@ impl Source for WorkflowSource {
         }
         // Merged/closed pulls are not recorded anywhere, so a story whose run reached publishing
         // or done cannot show real PR evidence: fail closed instead of rendering "none".
-        let published: bool = Connection::open_with_flags(
-            &self.dispatcher_db,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?
+        let published: bool = kod_dispatcher::store::open_read_only(&self.dispatcher_db)?
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM runs WHERE ticket=?1 AND (state IN ('publishing','done')
                 OR EXISTS(SELECT 1 FROM followups f WHERE f.kind='check_publish' AND f.target='run-'||runs.seq)))",

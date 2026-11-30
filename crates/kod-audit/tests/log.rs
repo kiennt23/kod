@@ -165,13 +165,21 @@ fn the_store_files_are_private() {
 
 #[test]
 fn concurrent_writers_keep_one_linear_chain() {
+    // Four connections race for the write lock on every round. The barrier keeps the race fair:
+    // SQLite's lock is not, and a writer looping on its own connection takes it back right after
+    // each commit, so without rounds a writer could wait for all 75 other commits. On a slow disk
+    // (synchronous=FULL syncs every commit) that passes BUSY_TIMEOUT, and the append fails as the
+    // store being down. With rounds a writer waits for at most three commits.
     let f = fixture();
     let db = f.db();
+    let round = std::sync::Barrier::new(4);
     thread::scope(|s| {
         for w in 0..4 {
             let log = AuditLog::open(&db).unwrap();
+            let round = &round;
             s.spawn(move || {
                 for n in 0..25 {
+                    round.wait();
                     log.append(RUN_AUDIT, &json!({"w": w, "n": n})).unwrap();
                 }
             });
