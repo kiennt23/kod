@@ -514,6 +514,46 @@ fn metadata_and_workflow_conflicts_fail_closed() {
 }
 
 #[test]
+fn bounded_contexts_come_from_the_mapped_metadata_field() {
+    let h = Harness::new();
+    assert!(
+        h.github
+            .get_issue("acme/app#1")
+            .unwrap()
+            .contexts
+            .is_empty()
+    );
+    let body = |contexts: Value| {
+        format!(
+            "{META_START}{}{META_END}",
+            json!({"requirement_id": "REQ-7", "approved_versions": ["scope"], "bounded_context": contexts})
+        )
+    };
+    h.store.lock().unwrap().issues.get_mut(&1).unwrap()["body"] =
+        body(json!(["billing", "notifications"])).into();
+    let issue = h.github.get_issue("acme/app#1").unwrap();
+    assert_eq!(issue.contexts, ["billing", "notifications"]);
+    assert_eq!(
+        issue.required_links(),
+        [
+            "scope",
+            "domain/billing",
+            "domain/notifications",
+            "domain/context-map"
+        ]
+    );
+    for bad in [
+        json!(["Billing"]),
+        json!("billing"),
+        json!([""]),
+        json!(["../x"]),
+    ] {
+        h.store.lock().unwrap().issues.get_mut(&1).unwrap()["body"] = body(bad.clone()).into();
+        assert!(h.github.get_issue("acme/app#1").is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn normal_github_data_preserves_metadata_labels_and_local_links() {
     let h = Harness::new();
     {

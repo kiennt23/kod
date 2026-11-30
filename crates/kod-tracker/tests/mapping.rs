@@ -156,3 +156,23 @@ fn load_names_the_file_in_errors() {
     std::fs::write(&path, good().to_string()).unwrap();
     assert_eq!(Mapping::load(&path).unwrap().tracker, "acme");
 }
+
+#[test]
+fn the_bounded_context_field_is_optional_and_distinct() {
+    assert_eq!(
+        Mapping::parse("acme.json", &good().to_string())
+            .unwrap()
+            .bounded_context_field,
+        None
+    );
+    let mut v = good();
+    v["fields"]["bounded_context"] = json!("customfield_3");
+    let m = Mapping::parse("acme.json", &v.to_string()).unwrap();
+    assert_eq!(m.bounded_context_field.as_deref(), Some("customfield_3"));
+    v["fields"]["bounded_context"] = json!("customfield_1");
+    assert!(err(&v).contains("fields.bounded_context is the same field"));
+    v["fields"]["bounded_context"] = json!(" x");
+    assert!(err(&v).contains("fields.bounded_context must be a non-empty name"));
+    v["fields"]["other"] = json!("x");
+    assert!(err(&v).contains("unexpected key other"));
+}

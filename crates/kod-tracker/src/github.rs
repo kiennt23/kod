@@ -231,7 +231,11 @@ impl GitHub {
         ];
         ensure!(
             !reserved.contains(&mapping.requirement_id_field.as_str())
-                && !reserved.contains(&mapping.risk_class_field.as_str()),
+                && !reserved.contains(&mapping.risk_class_field.as_str())
+                && !mapping
+                    .bounded_context_field
+                    .as_deref()
+                    .is_some_and(|f| reserved.contains(&f)),
             "mapped fields collide with metadata keys"
         );
         ensure!(
@@ -475,8 +479,11 @@ impl GitHub {
             "links",
             "rework",
         ];
+        let contexts = self.mapping.bounded_context_field.as_deref();
         ensure!(
-            object.keys().all(|k| allowed.contains(&k.as_str())),
+            object
+                .keys()
+                .all(|k| allowed.contains(&k.as_str()) || Some(k.as_str()) == contexts),
             "unknown issue metadata key"
         );
         Ok(object)
@@ -602,6 +609,16 @@ impl Tracker for GitHub {
             risk_class: optional_text(&object, &self.mapping.risk_class_field)?,
             reporter: raw.user.login,
             approved_versions: texts(&object, "approved_versions")?,
+            contexts: match &self.mapping.bounded_context_field {
+                Some(field) => {
+                    let contexts = texts(&object, field)?;
+                    for c in &contexts {
+                        crate::check_context(c)?;
+                    }
+                    contexts
+                }
+                None => vec![],
+            },
             links: links.into_iter().collect(),
             state,
         })

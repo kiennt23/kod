@@ -61,7 +61,7 @@ pub fn resolve(config: Arc<FsConfig>, s: Sources) -> ResolveAdmission {
             issue.key == start.ticket && kod_dispatcher::revision(&issue) == start.revision,
             "ticket changed since the run was queued"
         );
-        let (pins, data_classes) = s.artifacts.pins(&issue.approved_versions)?;
+        let (pins, data_classes) = s.artifacts.pins(&issue.required_links())?;
         let base = (s.base)()?;
         kod_gates::validate_sha(&base)?;
         let dir = config.paths.run_root.join(&start.id);

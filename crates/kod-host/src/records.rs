@@ -87,7 +87,7 @@ pub fn snapshot(
             tickets.push(t);
         }
     }
-    let (pins, _) = artifacts.pins(&issue.approved_versions)?;
+    let (pins, _) = artifacts.pins(&issue.required_links())?;
     let artifacts = pins
         .into_iter()
         .map(|(link, revision)| StatusArtifact {

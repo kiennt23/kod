@@ -21,15 +21,21 @@ impl std::str::FromStr for Doc {
         let (link, file) = s
             .split_once('=')
             .context("expected LINK=FILE, for example design=docs/design.md")?;
-        ensure!(
-            !link.is_empty()
-                && link.len() <= 64
-                && link.bytes().all(|b| b.is_ascii_lowercase()
-                    || b.is_ascii_digit()
-                    || b == b'-'
-                    || b == b'_'),
-            "a link is lowercase letters, digits, - and _"
-        );
+        let plain = |l: &str| {
+            !l.is_empty()
+                && l.len() <= 64
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+        };
+        match link.strip_prefix("domain/") {
+            Some("context-map") => {}
+            Some(context) => kod_domain::context_id(context)
+                .context("a domain link is domain/context-map or domain/<context>")?,
+            None => ensure!(
+                plain(link),
+                "a link is lowercase letters, digits, - and _, or domain/<context>"
+            ),
+        }
         ensure!(!file.is_empty(), "missing file after {link}=");
         Ok(Doc {
             link: link.into(),
@@ -136,7 +142,7 @@ pub fn stage(config: &FsConfig, out: &Path, docs: &[Doc], approval: &Approval) -
             staged.push((same.clone(), bytes));
             continue;
         }
-        let revision = format!("{}-{}", doc.link, &sha256[..12]);
+        let revision = format!("{}-{}", doc.link.replace('/', "-"), &sha256[..12]);
         let ext = doc
             .file
             .extension()
@@ -163,6 +169,7 @@ pub fn stage(config: &FsConfig, out: &Path, docs: &[Doc], approval: &Approval) -
         let bytes = crate::config::read_private(&root.join(&kept.path))?;
         staged.push((kept, bytes));
     }
+    check_domain(&staged)?;
     for (artifact, bytes) in &staged {
         let path = out.join(&artifact.path);
         if let Some(dir) = path.parent().filter(|d| *d != out) {
@@ -181,4 +188,37 @@ pub fn stage(config: &FsConfig, out: &Path, docs: &[Doc], approval: &Approval) -
         .validate(&path)
         .context("the staged snapshot is not valid")?;
     Ok(path)
+}
+
+/// When the snapshot holds domain documents, they must be one valid domain: the context map and
+/// a model for each context it lists, each staged under its own `domain/<context>` link.
+fn check_domain(staged: &[(Artifact, Vec<u8>)]) -> Result<()> {
+    let domain: Vec<_> = staged
+        .iter()
+        .filter_map(|(a, bytes)| a.link.strip_prefix("domain/").map(|rest| (a, rest, bytes)))
+        .collect();
+    if domain.is_empty() {
+        return Ok(());
+    }
+    let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).context("not UTF-8");
+    let mut map = None;
+    let mut models = Vec::new();
+    for (artifact, rest, bytes) in domain {
+        if rest == "context-map" {
+            map = Some(kod_domain::parse_map(&artifact.link, &text(bytes)?)?);
+        } else {
+            let model = kod_domain::parse_model(&artifact.link, &text(bytes)?)?;
+            ensure!(
+                model.context == rest,
+                "{} holds the model of context {}",
+                artifact.link,
+                model.context
+            );
+            models.push(model);
+        }
+    }
+    let map =
+        map.context("domain models need the context map: add --doc domain/context-map=FILE")?;
+    kod_domain::Domain::new(map, models).context("the domain documents are not one valid model")?;
+    Ok(())
 }

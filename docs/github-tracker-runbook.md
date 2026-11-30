@@ -60,10 +60,20 @@ Issues API. To supply harness fields, put one block in the raw issue body:
   "risk_class": "low",
   "acceptance_criteria": ["Downloads a CSV with the approved columns"],
   "approved_versions": ["https://docs.example/design?rev=3"],
+  "bounded_context": ["billing"],
   "links": ["acme/app#2"]
 }
 -->
 ```
+
+`bounded_context` (the name comes from `mapping.fields.bounded_context`, an
+optional mapping key) lists the domain contexts the ticket works in, each a
+lowercase context ID. Each one adds `domain/<context>` and
+`domain/context-map` to the ticket's required approved documents. A context
+the active approved context map doesn't list refuses admission, with the
+reason commented. With `"domain": "required"` in `dispatcher.json`, a ticket
+that names no context is refused; the default, `"optional"`, uses the field
+only when present.
 
 Repository identity comparisons ignore ASCII case; returned keys use the
 configured spelling. Metadata accepts LF and CRLF line endings. Native

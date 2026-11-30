@@ -386,7 +386,7 @@ pub fn compute(records: &Records, story: &str) -> Result<View> {
             }
             let mut required = BTreeSet::new();
             let mut missing = false;
-            for link in &s.story.approved_versions {
+            for link in &s.story.required_links() {
                 match s
                     .artifacts
                     .iter()
@@ -404,7 +404,7 @@ pub fn compute(records: &Records, story: &str) -> Result<View> {
             let merged = matches!(p.state, PrState::Merged);
             let stale = !merged
                 && (p.head != p.evidence.head
-                    || check_pins(&p.evidence.pins, &s.story.approved_versions, s).is_err());
+                    || check_pins(&p.evidence.pins, &s.story.required_links(), s).is_err());
             let current: BTreeMap<_, _> = p
                 .checks
                 .iter()

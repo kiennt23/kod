@@ -21,7 +21,7 @@ use kod_tracker::{Issue, State, TaskEvent, Tracker, Webhook};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::{
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
@@ -204,7 +204,13 @@ pub fn revision(i: &Issue) -> String {
         &i.risk_class,
         &i.approved_versions,
     );
-    hex(&Sha256::digest(format!("{fields:?}").as_bytes())[..8])
+    // Contexts join the hash only when set, so tickets without them keep their revision.
+    let text = if i.contexts.is_empty() {
+        format!("{fields:?}")
+    } else {
+        format!("{fields:?}{:?}", i.contexts)
+    };
+    hex(&Sha256::digest(text.as_bytes())[..8])
 }
 
 /// A queued event, as the store keeps it.
@@ -368,7 +374,13 @@ pub struct Dispatcher {
     /// The signed CLI's keys, by login.
     cli_keys: HashMap<String, Vec<u8>>,
     admission_guard: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// The bounded contexts the active approved context map lists.
+    known_contexts: KnownContexts,
 }
+
+/// Reads the bounded contexts of the active approved context map; an error refuses tickets that
+/// name contexts, with the reason.
+pub type KnownContexts = Arc<dyn Fn() -> Result<BTreeSet<String>> + Send + Sync>;
 
 impl Dispatcher {
     /// Opens the store and finishes what a crash interrupted: a run left in
@@ -393,6 +405,7 @@ impl Dispatcher {
             tracker_transitions: Mutex::new(()),
             cli_keys: HashMap::new(),
             admission_guard: Arc::new(|| true),
+            known_contexts: Arc::new(|| anyhow::bail!("no approved context map")),
         };
         d.recover()?;
         Ok(d)
@@ -495,6 +508,12 @@ impl Dispatcher {
 
     pub fn with_admission_guard(mut self, guard: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
         self.admission_guard = guard;
+        self
+    }
+
+    /// Where admission reads the contexts a ticket may name.
+    pub fn with_known_contexts(mut self, known: KnownContexts) -> Self {
+        self.known_contexts = known;
         self
     }
 
@@ -620,6 +639,25 @@ impl Dispatcher {
         }
         if issue.approved_versions.is_empty() {
             reasons.push("the ticket links no approved document".to_owned());
+        }
+        if issue.contexts.is_empty() {
+            if self.config.domain_required {
+                reasons.push("the ticket names no bounded context".to_owned());
+            }
+        } else {
+            match (self.known_contexts)() {
+                Ok(known) => {
+                    for c in issue.contexts.iter().filter(|c| !known.contains(*c)) {
+                        reasons.push(format!(
+                            "the ticket names bounded context {c}, which the approved context map does not list"
+                        ));
+                    }
+                }
+                Err(e) => reasons.push(format!(
+                    "the ticket names bounded contexts, but the approved context map can't be read: {}",
+                    scrub(&e)
+                )),
+            }
         }
         let risk = issue.risk_class.clone().unwrap_or_default();
         if risk.is_empty() {

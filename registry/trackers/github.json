@@ -7,7 +7,7 @@
     "blocked": ["kod:blocked"],
     "done": ["closed"]
   },
-  "fields": {"requirement_id": "requirement_id", "risk_class": "risk_class"},
+  "fields": {"requirement_id": "requirement_id", "risk_class": "risk_class", "bounded_context": "bounded_context"},
   "trigger_label": "kod",
   "team_group": "repository-writers"
 }

@@ -318,7 +318,7 @@ impl Gates<'_> {
         {
             bail!("run evidence is missing or does not bind this head and policy");
         }
-        check_pins(&e.pins, &issue.approved_versions, self.artifacts)
+        check_pins(&e.pins, &issue.required_links(), self.artifacts)
     }
 
     fn approved(
