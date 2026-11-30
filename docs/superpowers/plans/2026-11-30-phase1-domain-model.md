@@ -20,8 +20,8 @@
 | GAP-4 | Protected paths are one list for every ticket. | 10d. |
 | IS-5 | Advisory checks report scope, boundary and term problems on seeded bad PRs. | Spec "Deterministic checks". |
 | GAP-5 | None exist. | 10e. |
-| IS-6 | A new repo gets its first design and domain model from a bootstrap ticket, not from a person writing specs. | Spec "Bootstrap". |
-| GAP-6 | `init` approves a starter design but asks no intent questions and files no ticket (`kod-host/src/init.rs`). | 10f. |
+| IS-6 | A new repo gets its requirements and domain model (G1), then its design (G3), from two bootstrap tickets in that order, not from a person writing specs. | Spec "Bootstrap". |
+| GAP-6 | `init` approves a starter scope note (the `scope` link) but asks no intent questions and files no ticket (`kod-host/src/init.rs`). | 10f. |
 
 ### Must NOT have
 - No model call outside the sandbox: init and the host never draft anything; drafting is a run.
@@ -90,6 +90,7 @@ A diff is compatible when it has no breaking change. The `kod-domain` binary pri
 | D5 | Ticket kind comes from labels: `kod:domain` and `kod:bootstrap`, next to the trigger label. Kind sets the allowed paths (`docs/domain/**`, `docs/**`) enforced in `protected-paths`, and selects the skills. | Labels are already how the dispatcher is triggered; no new tracker field. |
 | D6 | Advisory checks are status checks posted as `neutral` on failure, not in the required set, with a config switch to make them required later. | Spec: advisory until the false-positive rate is known. |
 | D7 | `context-boundaries` starts with Rust `use`/path parsing by text (crate and module names mapped to context `paths`), TypeScript import paths next. | No compiler dependency on trusted hosts. |
+| D8 | `init` stages its first document as `scope`, not `design` (done in this PR). The design is the G3 bootstrap's output. A host that already activated a `design` starter keeps working (links are names); that starter stays active until the G3 bootstrap's design is staged under the same link. | Requirements and domain come before design in the SDLC (G1 before G3). |
 
 ## Execution
 
@@ -100,7 +101,7 @@ A diff is compatible when it has no breaking change. The `kod-domain` binary pri
 | **10c** | `compatible_with` in the manifest, `--breaking` on stage, acceptable-revision lookup in `check_pins` and `kod-status`, context-scoped refresh. | 10b | A compatible model version stales nothing and `inputs-current` still passes; a breaking one stales PRs pinned to that context only. |
 | **10d** | `docs/domain/**` protected for code tickets; domain and bootstrap kinds with their allowed paths; domain skills (event storming, glossary, context mapping, aggregate design) in the runner prompt set; rework request on a missing term. | 10b | A domain ticket's PR touching code fails `protected-paths`; a code ticket's PR touching `docs/domain/` fails it. |
 | **10e** | `context-scope`, `context-boundaries` (Rust), `domain-terms` as advisory checks in `kod-gates`. | 10a, 10b | Each check reports on a seeded bad PR and passes a clean one. |
-| **10f** | Init intent questions, scope note as the starter design, bootstrap ticket filed through the tracker; host stages `docs/domain/**` itself after a merge. | 10b, 10d | On a fixture repo, init's answers lead to a bootstrap ticket whose admitted run is limited to `docs/`. |
+| **10f** | Init intent questions written into the scope note; the G1 bootstrap ticket (brief, subdomains, glossaries, storming) filed through the tracker; the G3 bootstrap ticket (design, relationships, aggregates) filed only once the G1 files are active; host stages `docs/brief.md` and `docs/domain/**` itself after a merge. | 10b, 10d | On a fixture repo, init's answers lead to a G1 bootstrap ticket whose admitted run is limited to `docs/` and holds no design; the G3 ticket is refused until the G1 files are active. |
 
 ## Phase exit for sub-plan 10
 

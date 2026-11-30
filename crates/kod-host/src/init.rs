@@ -1197,7 +1197,9 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     }
 
     /// On a connected host with no approved documents yet, offers to approve and activate the
-    /// first one: the person's own design document, or a starter written for them to edit.
+    /// first one: the scope note (what the repo is for and what kod may change), the person's own
+    /// file or a starter written for them to edit. It is the starting requirements, not a design:
+    /// requirements and the domain model are approved before any technical design.
     /// Anything that goes wrong is said and left to `kod-host snapshot stage` and `activate`.
     fn first_snapshot(&mut self, target: &Path) -> Result<()> {
         let Ok(config) = FsConfig::load_for_snapshot(target) else {
@@ -1220,17 +1222,17 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         let repo = config.github.product.repo.clone();
         self.section(
             "Approved documents",
-            "kod works only from documents you have approved, such as a design note for the\nrepository; a run reads them and nothing else. This host has none yet.",
+            "kod works only from documents you have approved; a run reads them and nothing else.\nThe first is a scope note: what the repository is for and what kod may change. The\nrequirements, domain model and design come later, drafted by kod for you to approve.\nThis host has none yet.",
         )?;
         if !self.ask_yes("Add the first one now?", true)? {
             return Ok(());
         }
         let starter = target
             .parent()
-            .map(|p| p.join("design.md"))
-            .unwrap_or_else(|| PathBuf::from("design.md"));
+            .map(|p| p.join("scope.md"))
+            .unwrap_or_else(|| PathBuf::from("scope.md"));
         let file: PathBuf = self.ask(
-            "Design document",
+            "Scope note",
             &format!(
                 "A text file describing {repo} and what kod may change there.\nEnter writes a short starter at {} that you can edit later.",
                 starter.display()
@@ -1240,7 +1242,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         )?;
         if file == starter && !file.exists() {
             let text = format!(
-                "# {repo}: design for kod\n\nkod may work on issues in {repo} that a maintainer labels for it. It pushes only to\nagent/* branches and opens draft pull requests; a person reviews and merges every change.\n\nIn scope: small, self-contained changes that an issue describes, with tests.\nOut of scope: secrets and credentials, CI and release configuration, and anything the issue\ndoes not ask for.\n\nEdit this file to describe the repository's real design, then stage it again with\nkod-host snapshot stage and kod-host snapshot activate.\n"
+                "# {repo}: scope for kod\n\nkod may work on issues in {repo} that a maintainer labels for it. It pushes only to\nagent/* branches and opens draft pull requests; a person reviews and merges every change.\n\nIn scope: small, self-contained changes that an issue describes, with tests.\nOut of scope: secrets and credentials, CI and release configuration, and anything the issue\ndoes not ask for.\n\nEdit this file to say what {repo} is for, who uses it, what kod should achieve first and\nwhat is off-limits, then stage it again with kod-host snapshot stage --doc scope=FILE and\nkod-host snapshot activate. It is not a design: kod drafts the requirements, domain model\nand design from it for you to approve.\n"
             );
             create_private_file(&file, text.as_bytes())?;
             self.say(format!("Wrote the starter {}.", file.display()))?;
@@ -1254,7 +1256,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         }
         if !self.ask_yes(
             &format!(
-                "Do you, {owner}, approve {} as the design kod works from? Your yes is recorded as the sign-off.",
+                "Do you, {owner}, approve {} as the scope kod works from? Your yes is recorded as the sign-off.",
                 file.display()
             ),
             true,
@@ -1272,7 +1274,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 &config,
                 &out,
                 &[crate::snapshot::Doc {
-                    link: "design".into(),
+                    link: "scope".into(),
                     file: file.clone(),
                 }],
                 &crate::snapshot::Approval {
@@ -1294,11 +1296,11 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         })();
         match result {
             Ok(()) => self.say(format!(
-                "Approved and activated {} as kod's design document.",
+                "Approved and activated {} as kod's scope note.",
                 file.display()
             )),
             Err(e) => self.say(format!(
-                "  ! It was not activated: {e:#}\n  Try again with: kod-host snapshot stage --config {0} --out DIR --doc design={1} --approval-ref REF,\n  then kod-host snapshot activate --config {0} --manifest DIR/manifest.json",
+                "  ! It was not activated: {e:#}\n  Try again with: kod-host snapshot stage --config {0} --out DIR --doc scope={1} --approval-ref REF,\n  then kod-host snapshot activate --config {0} --manifest DIR/manifest.json",
                 target.display(),
                 file.display()
             )),
