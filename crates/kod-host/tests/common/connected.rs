@@ -103,9 +103,7 @@ impl ConnectedFixture {
             json!({"fixture-model":{"input":1,"output":1,"cache_write":1,"cache_read":1}})
                 .to_string(),
         );
-        let gateway = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
-        let port = gateway.local_addr().unwrap().port();
-        drop(gateway);
+        let port = gateway_port();
         let relay = format!("{network}-relay");
         let host: String = if !docker {
             "127.0.0.1".into()
@@ -198,4 +196,52 @@ impl Drop for ConnectedFixture {
             eprintln!("fixture network cleanup failed: {}", self.network);
         }
     }
+}
+
+/// A free port for the host's gateway, outside the kernel's ephemeral range. The acceptance
+/// suite stops and restarts the host on this fixed port; an ephemeral port is free while the
+/// host is down, so any outbound connection on the machine (the host's own clients, Docker) can
+/// take it as its local port and the restart fails with "Address already in use".
+fn gateway_port() -> u16 {
+    let (low, high) = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|t| {
+            let mut it = t.split_whitespace().map(|n| n.parse::<u16>().ok());
+            Some((it.next()??, it.next()??))
+        })
+        // macOS and the IANA default.
+        .unwrap_or((49152, 65535));
+    let ranges: Vec<std::ops::Range<u32>> = vec![20000..u32::from(low), u32::from(high) + 1..65536]
+        .into_iter()
+        .filter(|r| !r.is_empty())
+        .collect();
+    let total: u32 = ranges.iter().map(|r| r.end - r.start).sum();
+    assert!(
+        total > 0,
+        "no port outside the ephemeral range {low}-{high}"
+    );
+    // Fixtures in other test processes start elsewhere; fixtures in this one never share a port.
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    let mut given = GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+    let start = std::process::id().wrapping_mul(2654435761) % total;
+    let port = (0..total.min(2000))
+        .map(|i| {
+            let mut n = (start + i * 97) % total;
+            let range = ranges
+                .iter()
+                .find(|r| {
+                    let fits = n < r.end - r.start;
+                    if !fits {
+                        n -= r.end - r.start;
+                    }
+                    fits
+                })
+                .expect("index within ranges");
+            u16::try_from(range.start + n).expect("port fits u16")
+        })
+        .filter(|port| !given.contains(port))
+        .find(|port| std::net::TcpListener::bind(("0.0.0.0", *port)).is_ok())
+        .expect("a free gateway port outside the ephemeral range");
+    given.push(port);
+    port
 }
