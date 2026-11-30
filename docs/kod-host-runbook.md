@@ -8,6 +8,7 @@
 | --- | --- |
 | `kod-host init --config <file>` | Sets up the host: a few questions, working defaults for the rest, then a check. `--advanced` shows every value. See below. |
 | `kod-host repo add --config <file>` | Connects the GitHub repository. It can create the GitHub App for you; its ids are looked up with the App key. |
+| `kod-host chatgpt login --config <file>` | Signs in with ChatGPT for a config whose `model.provider` is `chatgpt`, and saves the sign-in to `model.api_key_file`. Run it again if the sign-in ends. See the [LLM gateway runbook](llm-gateway-runbook.md#chatgpt-plan). |
 | `kod-host check --config <file>` | Loads and validates the configuration. Prints `configuration valid` and the limits in effect (trigger, model, per-run requests, tokens and cost, sandbox size), or stops with the reason and the next step. Touches no network. |
 | `kod-host serve --config <file>` | Runs the host until SIGINT or SIGTERM. |
 | `kod-host snapshot stage --config <file> --out <new dir> --doc design=<file> --approval-ref <ref>` | Stages approved documents and writes their manifest, see below. |
@@ -24,8 +25,8 @@ kod-host repo add --config /srv/kod/connected.json   # now or later
 
 `init` asks only what has no safe default:
 
-1. the model: Anthropic API or another endpoint that serves the Messages API, then a model from a short list (prices are filled in);
-2. the API key, pasted without echo (or Enter to add it later);
+1. the model: Anthropic API, another endpoint that serves the Messages API, or a ChatGPT plan; then a model from a short list (prices are filled in; zero for a plan);
+2. the API key, pasted without echo (or Enter to add it later). For a ChatGPT plan, a browser sign-in instead, and the model is picked from the plan's own list;
 3. the sandbox image: found with `docker` if it is already built, otherwise built for you with `docker build` from `images/sandbox/Dockerfile` (with the pinned versions in `evals/VERSIONS.md`) after a yes, and pinned by its local image id. Answer no, or without docker, to add it later;
 4. whether to connect a repository now.
 
@@ -41,7 +42,7 @@ To fill the file in by hand instead, copy `config/connected.example.json`. The f
 | --- | --- |
 | `paths` | Dispatcher DB, audit DB, policy dir, run root, mirror, approval manifest, gates config, credential dir. |
 | `github` | Product repo (id, installation, base branch, guard ruleset, bot user), App id and private key file, tracker repo and comment author id, tracker repository and installation ids, label mapping, webhook secret file, owner and backup key files, agent name and email. |
-| `model` | Endpoint name, upstream URL, key file, allowed models, prices file, allowed paths, per-request and per-run token, body, request, concurrency and cost limits. |
+| `model` | `provider` (`anthropic`, the default, or `chatgpt`), endpoint name, upstream URL, key file (for `chatgpt`, the sign-in file), allowed models, prices file, allowed paths, per-request and per-run token, body, request, concurrency and cost limits. |
 | `networking` | `ingress_listen`, `gateway_listen`, accepted hosts, sandbox network, the gateway URL as the sandbox sees it. |
 | `sandbox` | Agent and collector image digests, language, memory, CPUs, disk, turns and wall time. |
 | `dispatcher_config` | Path to the existing dispatcher configuration ([dispatcher runbook](dispatcher-runbook.md)). |

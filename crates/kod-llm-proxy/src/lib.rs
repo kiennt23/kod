@@ -26,6 +26,7 @@
 //! response reported (null when it reported none or the stream ended early)
 //! and the run's spend so far.
 pub mod budget;
+pub mod chatgpt;
 pub mod config;
 mod lifecycle;
 use lifecycle::until_revoked;
@@ -159,7 +160,27 @@ pub struct Endpoint {
     pub name: String,
     /// Without a trailing slash, e.g. "https://api.anthropic.com".
     pub upstream: String,
-    pub api_key: HeaderValue,
+    pub auth: Auth,
+}
+
+/// How the gateway pays for model requests.
+#[derive(Clone)]
+pub enum Auth {
+    /// An Anthropic Messages API endpoint and its key, sent as `x-api-key`.
+    ApiKey(HeaderValue),
+    /// A ChatGPT plan through Sign in with ChatGPT: requests are translated
+    /// to the Responses API (see `chatgpt`). Only /v1/messages is served.
+    Plan(Arc<chatgpt::PlanLogin>),
+}
+
+impl Auth {
+    /// The `auth_mode` the routing policy sees.
+    pub fn mode(&self) -> &'static str {
+        match self {
+            Auth::ApiKey(_) => "api_key",
+            Auth::Plan(_) => "chatgpt_plan",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -379,7 +400,7 @@ fn check_cache(b: &Value) -> Result<(), Refusal> {
 }
 
 /// The kod-policy input for a model request from this run.
-pub fn route_input(spec: &RunSpec, endpoint: &str) -> Value {
+pub fn route_input(spec: &RunSpec, endpoint: &str, auth_mode: &str) -> Value {
     json!({
         "action": "model_request",
         "actor": {"kind": "agent"},
@@ -389,7 +410,7 @@ pub fn route_input(spec: &RunSpec, endpoint: &str) -> Value {
             "repo": spec.repo,
             "canceled": false,
             "data_classes": spec.data_classes,
-            "auth_mode": "api_key",
+            "auth_mode": auth_mode,
         },
         "endpoint": endpoint,
     })
@@ -481,16 +502,36 @@ async fn forward_run(st: Arc<AppState>, req: Request, run: Arc<Run>, path: Strin
         return refuse(&st, id, &path, shape(why)).await;
     }
     let ep = &st.cfg.endpoint;
-    let url = match req.uri().query() {
-        Some(q) => format!("{}{path}?{q}", ep.upstream),
-        None => format!("{}{path}", ep.upstream),
+    let plan = match &ep.auth {
+        Auth::Plan(login) => Some(login.clone()),
+        Auth::ApiKey(_) => None,
+    };
+    if plan.is_some() && path != "/v1/messages" {
+        let why = "a ChatGPT plan endpoint serves only /v1/messages".into();
+        return refuse(&st, id, &path, ("deny", StatusCode::FORBIDDEN, why)).await;
+    }
+    let url = match (&plan, req.uri().query()) {
+        // The plan route takes no query; the agent's is not passed on.
+        (Some(_), _) => format!("{}/v1/responses", ep.upstream),
+        (None, Some(q)) => format!("{}{path}?{q}", ep.upstream),
+        (None, None) => format!("{}{path}", ep.upstream),
     };
     let method = req.method().clone();
     let mut headers = req.headers().clone();
     for h in DROP {
         headers.remove(h);
     }
-    headers.insert("x-api-key", ep.api_key.clone());
+    match &ep.auth {
+        Auth::ApiKey(key) => {
+            headers.insert("x-api-key", key.clone());
+        }
+        Auth::Plan(_) => {
+            // Nothing of the agent's request headers is meant for OpenAI.
+            headers = reqwest::header::HeaderMap::new();
+            headers.insert("content-type", HeaderValue::from_static("application/json"));
+            headers.insert("accept", HeaderValue::from_static("text/event-stream"));
+        }
+    }
     let Ok(body) = to_bytes(req.into_body(), lim.max_body).await else {
         let why = format!("the body is over {} bytes", lim.max_body);
         return refuse(
@@ -510,9 +551,21 @@ async fn forward_run(st: Arc<AppState>, req: Request, run: Arc<Run>, path: Strin
         Ok(c) => c,
         Err(r) => return refuse(&st, id, &path, r).await,
     };
+    // What is sent: for a plan, the checked request in the Responses API's
+    // shape. The reservation below still uses the larger of the two bodies.
+    let checked = match &plan {
+        None => checked,
+        Some(_) => {
+            let v: Value = serde_json::from_slice(&checked).unwrap_or(Value::Null);
+            match chatgpt::to_responses(&v) {
+                Ok(r) => serde_json::to_vec(&r).unwrap_or_default(),
+                Err(why) => return refuse(&st, id, &path, shape(why)).await,
+            }
+        }
+    };
     // Routing: the policy decides whether this endpoint may serve the run's
     // data classes, and the decision is recorded before anything else.
-    let input = route_input(&run.spec, &ep.name);
+    let input = route_input(&run.spec, &ep.name, ep.auth.mode());
     let decision = st.cfg.policy.decide(&input);
     let (allow, reasons) = (decision.allow, decision.reasons.clone());
     if audit(&st.cfg.audit, move |a| a.record_decision(&input, &decision))
@@ -607,6 +660,37 @@ async fn forward_run(st: Arc<AppState>, req: Request, run: Arc<Run>, path: Strin
     if *run.cancel.borrow() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    // A plan's access token, refreshed if it is about to expire, fetched
+    // before anything is reserved durably.
+    if let Some(login) = &plan {
+        match login.bearer().await {
+            Ok(token) => match HeaderValue::from_str(&format!("Bearer {token}")) {
+                Ok(mut v) => {
+                    v.set_sensitive(true);
+                    headers.insert("authorization", v);
+                }
+                Err(_) => {
+                    let why = "the ChatGPT access token is not a valid header value".into();
+                    return refuse(
+                        &st,
+                        id,
+                        &path,
+                        ("upstream_error", StatusCode::BAD_GATEWAY, why),
+                    )
+                    .await;
+                }
+            },
+            Err(why) => {
+                return refuse(
+                    &st,
+                    id,
+                    &path,
+                    ("upstream_error", StatusCode::SERVICE_UNAVAILABLE, why),
+                )
+                .await;
+            }
+        }
+    }
     let request_id = format!("{}:{n}", id);
     if let Some(sink) = &run.sink {
         let (sink, id, request_id) = (sink.clone(), id.to_owned(), request_id.clone());
@@ -630,6 +714,21 @@ async fn forward_run(st: Arc<AppState>, req: Request, run: Arc<Run>, path: Strin
     })
     .await
     {
+        Ok(up) if plan.is_some() => {
+            let login = plan.clone().expect("checked above");
+            plan_response(
+                up,
+                login,
+                run,
+                &st,
+                reservation,
+                request_id,
+                price,
+                path,
+                permit,
+            )
+            .await
+        }
         Ok(up) => {
             log("allow", id, &path, up.status().as_u16());
             let mut res = Response::builder().status(up.status());
@@ -696,6 +795,86 @@ async fn forward_run(st: Arc<AppState>, req: Request, run: Arc<Run>, path: Strin
             .await
         }
     }
+}
+
+/// Reads a plan endpoint's whole event stream (bounded by MAX_STREAM and the
+/// kill switch) and answers with one Messages API response, metered and
+/// captured like any other.
+#[allow(clippy::too_many_arguments)]
+async fn plan_response(
+    up: reqwest::Response,
+    login: Arc<chatgpt::PlanLogin>,
+    run: Arc<Run>,
+    st: &AppState,
+    reservation: Reservation,
+    request_id: String,
+    price: Price,
+    path: String,
+    permit: OwnedSemaphorePermit,
+) -> Response {
+    let id = run.spec.id.clone();
+    let upstream_status = up.status().as_u16();
+    let read = until_revoked(run.cancel.subscribe(), async {
+        let mut body = vec![];
+        let mut stream = up.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if body.len() + chunk.len() > chatgpt::MAX_STREAM {
+                anyhow::bail!(
+                    "the ChatGPT plan stream passed {} bytes",
+                    chatgpt::MAX_STREAM
+                );
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    })
+    .await;
+    // A lost or oversized stream is an unknown bill: the reservation stays
+    // charged (a 5xx status keeps it, see Meter).
+    let (status, message) = match &read {
+        Ok(body) if (200..300).contains(&upstream_status) => chatgpt::from_stream(body),
+        Ok(body) => chatgpt::from_error(upstream_status, body),
+        Err(_) if *run.cancel.borrow() => {
+            drop((reservation, permit));
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        Err(e) => {
+            eprintln!("upstream: {e}");
+            (
+                502,
+                json!({"type": "error", "error": {"type": "api_error", "message": "the ChatGPT plan stream could not be read"}}),
+            )
+        }
+    };
+    if status == 401 {
+        login.expire().await;
+    }
+    log("allow", &id, &path, status);
+    let bytes = serde_json::to_vec(&message).unwrap_or_default();
+    let mut meter = Meter {
+        sse: false,
+        usage: Usage::new(false),
+        head: vec![],
+        bytes: 0,
+        sha: Sha256::new(),
+        run: run.clone(),
+        audit: st.cfg.audit.clone(),
+        reservation,
+        request_id,
+        price,
+        path,
+        status,
+        permit: Some(permit),
+    };
+    meter.feed(&bytes);
+    // Settles, logs the usage and writes the output capture.
+    drop(meter);
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(Body::from(bytes))
+        .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
 }
 
 /// A path cut to LOG_PATH_MAX bytes; the agent chooses it.

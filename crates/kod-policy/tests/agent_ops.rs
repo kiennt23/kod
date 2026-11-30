@@ -77,9 +77,10 @@ fn model_requests_need_an_agent_and_api_key_or_cloud_auth() {
         "only an agent can request this",
     );
     allowed(set(base.clone(), "/run/auth_mode", json!("cloud")));
+    allowed(set(base.clone(), "/run/auth_mode", json!("chatgpt_plan")));
     denied(
         set(base.clone(), "/run/auth_mode", json!("subscription")),
-        "model_request needs auth_mode api_key or cloud",
+        "model_request needs auth_mode api_key, cloud or chatgpt_plan",
     );
     denied(unset(base, "/run/auth_mode"), "does not meet the rule");
 }

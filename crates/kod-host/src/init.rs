@@ -184,6 +184,10 @@ pub struct Options {
     pub source: PathBuf,
     /// Whether input is a terminal, so pasted keys can be read without echo.
     pub terminal: bool,
+    /// Sign in with ChatGPT's endpoints; tests point them at local fixtures.
+    pub chatgpt: crate::chatgpt::Endpoints,
+    /// Opens the ChatGPT sign-in URL.
+    pub browser: fn(&str),
 }
 impl Options {
     pub fn new(mode: Mode) -> Self {
@@ -195,6 +199,8 @@ impl Options {
             docker: "docker".into(),
             source: Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
             terminal: false,
+            chatgpt: crate::chatgpt::Endpoints::default(),
+            browser: crate::chatgpt::open_browser,
         }
     }
 }
@@ -566,7 +572,13 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         let key = if plan.model_key.is_some()
             || path(c, "/model/api_key_file").is_some_and(|p| p.exists())
         {
-            "key saved"
+            if c["model"]["provider"] == "chatgpt" {
+                "signed in to ChatGPT"
+            } else {
+                "key saved"
+            }
+        } else if c["model"]["provider"] == "chatgpt" {
+            "ChatGPT sign-in to do later"
         } else {
             "key to add later"
         };
@@ -1185,6 +1197,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
 
     fn model(&mut self, d: &Value, c: &mut Value, plan: &mut Plan) -> Result<()> {
         let prices_path = PathBuf::from(text(c, "/model/prices").unwrap_or_default());
+        let key_path = PathBuf::from(text(c, "/model/api_key_file").unwrap_or_default());
         let mut d = d.clone();
         if text(&d, "/model/upstream").is_none() {
             // Not configured yet: pick a provider and model from a short list.
@@ -1193,8 +1206,13 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             let providers = [
                 "Anthropic API (api.anthropic.com)".to_string(),
                 "Another endpoint that serves the Anthropic Messages API".to_string(),
+                "ChatGPT plan: Sign in with ChatGPT and use your Plus or Pro plan".to_string(),
             ];
-            if self.choose("Model provider", &providers)? == 0 {
+            let provider = self.choose("Model provider", &providers)?;
+            if provider == 2 {
+                let policy = PathBuf::from(text(c, "/paths/policy_dir").unwrap_or_default());
+                self.chatgpt(&mut d, &policy, &key_path, &prices_path, plan)?;
+            } else if provider == 0 {
                 let names: Vec<String> = ANTHROPIC_MODELS
                     .iter()
                     .map(|(id, about, _)| format!("{about} ({id})"))
@@ -1345,8 +1363,16 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             plan.prices = Some(Value::Object(prices));
             self.quiet = quiet;
         }
-        let key_path = PathBuf::from(text(c, "/model/api_key_file").unwrap_or_default());
-        if !key_path.exists() {
+        let chatgpt = d["model"]["provider"] == "chatgpt";
+        if chatgpt {
+            put(c, "/model/provider", json!("chatgpt"));
+        }
+        if chatgpt && !key_path.exists() && plan.model_key.is_none() {
+            self.say(format!(
+                "\nNot signed in to ChatGPT yet. After init, run: kod-host chatgpt login --config <this config file>\n(it saves the sign-in to {}).",
+                key_path.display()
+            ))?;
+        } else if !chatgpt && !key_path.exists() {
             plan.model_key = self.secret(
                 "API key",
                 &format!("Paste the provider API key (it is not shown). It is saved to {} with mode 0600.\nPress Enter to add it later.", key_path.display()),
@@ -1359,6 +1385,84 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         put(c, "/model/allowed_paths", json!(allowed_paths));
         for (k, v) in limits {
             put(c, &format!("/model/{k}"), v);
+        }
+        Ok(())
+    }
+
+    /// The ChatGPT plan choice: the OpenAI upstream, sign-in now if wanted,
+    /// and the model picked from the plan's own list. Plan usage has no
+    /// per-token price, so the prices are zero and only the token caps bind.
+    fn chatgpt(
+        &mut self,
+        d: &mut Value,
+        policy_dir: &Path,
+        key_path: &Path,
+        prices_path: &Path,
+        plan: &mut Plan,
+    ) -> Result<()> {
+        use kod_llm_proxy::chatgpt::UPSTREAM;
+        self.say("\nkod's gateway signs in for you and keeps the sign-in; the sandbox never sees it.\nRequests use your plan's allowance (Plus or Pro). Set a weekly cap for kod in ChatGPT's\nusage settings if you want one: https://chatgpt.com/settings/usage")?;
+        put(d, "/model/provider", json!("chatgpt"));
+        put(d, "/model/upstream", json!(UPSTREAM));
+        let rules = policy_dir.join("agent.rego");
+        if std::fs::read_to_string(&rules).is_ok_and(|r| !r.contains("chatgpt_plan")) {
+            self.say(format!(
+                "  ! {} predates ChatGPT plans and will refuse every model request.\n    Copy policy/agent.rego from this kod checkout over it.",
+                rules.display()
+            ))?;
+        }
+        put(d, "/model/allowed_paths", json!("/v1/messages"));
+        let mut models = vec![];
+        let previous = crate::chatgpt::saved(key_path);
+        let signed_in = match previous {
+            Some(p) if key_path.exists() => {
+                self.say(format!(
+                    "Using the sign-in saved in {}.",
+                    key_path.display()
+                ))?;
+                Some(p)
+            }
+            _ if self.ask_yes("Sign in with ChatGPT now? (opens your browser)", true)? => {
+                let (ep, browser) = (&self.options.chatgpt, self.options.browser);
+                let mut open = |u: &str| browser(u);
+                match crate::chatgpt::login(None, ep, &mut self.out, &mut open) {
+                    Ok(creds) => {
+                        plan.model_key = Some(
+                            (serde_json::to_string_pretty(&creds.to_json())? + "\n").into_bytes(),
+                        );
+                        Some(creds)
+                    }
+                    Err(e) => {
+                        self.say(format!(
+                            "  ! {e:#}\n  You can sign in later with kod-host chatgpt login."
+                        ))?;
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Some(creds) = &signed_in {
+            match crate::chatgpt::models(&self.options.chatgpt.api, creds) {
+                Ok(list) => models = list,
+                Err(e) => self.say(format!("  ! Could not list the plan's models: {e:#}"))?,
+            }
+        }
+        let id = if models.is_empty() {
+            self.ask(
+                "Model",
+                "The model id to use, as ChatGPT lists it for your plan.",
+                None,
+                Box::new(single_line),
+            )?
+        } else {
+            models[self.choose("Model", &models)?].clone()
+        };
+        put(d, "/model/models", json!([id]));
+        put(d, "/model/selected_model", json!(id));
+        if !prices_path.exists() {
+            plan.prices =
+                Some(json!({id: {"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}}));
         }
         Ok(())
     }
@@ -1755,7 +1859,12 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             path(c, "/model/api_key_file").filter(|p| !p.exists()),
             &plan.model_key,
         ) {
-            jobs.push((p, key.clone(), "model API key".into(), None));
+            let what = if c["model"]["provider"] == "chatgpt" {
+                "ChatGPT sign-in"
+            } else {
+                "model API key"
+            };
+            jobs.push((p, key.clone(), what.into(), None));
         }
         if let (Some(p), Some(source)) = (
             path(c, "/github/app/private_key").filter(|p| !p.exists()),
@@ -1855,7 +1964,11 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         let mut items: Vec<(Option<(PathBuf, bool)>, &str)> = vec![
             (
                 secret("/model/api_key_file"),
-                "Run kod-host init again and paste the key, or: install -m 600 /dev/null {0}, then put the key in it.",
+                if c["model"]["provider"] == "chatgpt" {
+                    "Sign in with ChatGPT: kod-host chatgpt login --config CONFIG (it writes {0})."
+                } else {
+                    "Run kod-host init again and paste the key, or: install -m 600 /dev/null {0}, then put the key in it."
+                },
             ),
             (
                 file("/paths/approval_manifest"),

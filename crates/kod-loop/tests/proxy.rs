@@ -35,7 +35,7 @@ fn gateway(upstream: &str, max_requests: u64, budget: Budget) -> (String, tempfi
         endpoint: Endpoint {
             name: "placeholder".into(),
             upstream: upstream.into(),
-            api_key: "real-key".parse().unwrap(),
+            auth: kod_llm_proxy::Auth::ApiKey("real-key".parse().unwrap()),
         },
         allowed_paths: vec!["/v1/messages".into()],
         limits: Limits {

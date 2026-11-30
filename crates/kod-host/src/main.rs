@@ -25,6 +25,8 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    #[command(subcommand)]
+    Chatgpt(Chatgpt),
     /// Set up this host: a few questions, working defaults for the rest, then a check.
     Init {
         /// The configuration file to write. Run again on an existing file to fill in what is missing.
@@ -51,6 +53,14 @@ enum Command {
     },
     #[command(subcommand)]
     Snapshot(Snapshot),
+}
+#[derive(Subcommand)]
+enum Chatgpt {
+    /// Sign in with ChatGPT so the gateway can use your ChatGPT plan; run again to sign in anew.
+    Login {
+        #[arg(long)]
+        config: PathBuf,
+    },
 }
 #[derive(Subcommand)]
 enum Repo {
@@ -194,6 +204,15 @@ fn main() -> Result<()> {
             std::io::stdout(),
             wizard_options(advanced),
         )),
+        Command::Chatgpt(Chatgpt::Login { config }) => {
+            let file = kod_host::chatgpt::login_file(&config)?;
+            kod_host::chatgpt::login_to(
+                &file,
+                &kod_host::chatgpt::Endpoints::default(),
+                &mut std::io::stdout(),
+            )?;
+            Ok(())
+        }
         Command::Repo(Repo::Add { config, advanced }) => wizard_exit(kod_host::init::repo_add(
             &config,
             std::io::stdin().lock(),
