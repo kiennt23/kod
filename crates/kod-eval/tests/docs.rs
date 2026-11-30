@@ -45,3 +45,22 @@ fn readme_uses_the_pinned_build_and_the_working_rust_test_command() {
     );
     assert!(readme.contains("cargo install --path crates/kod-eval --locked"));
 }
+
+#[test]
+fn dockerfile_rust_defaults_match_the_toolchain() {
+    // A default keeps docker from warning about an empty base image name; it must not drift.
+    let toolchain = doc("rust-toolchain.toml");
+    let channel = toolchain
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel = \""))
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap();
+    for image in ["sandbox", "proxy", "gates"] {
+        let file = doc(&format!("images/{image}/Dockerfile"));
+        assert!(
+            file.lines()
+                .any(|l| l == format!("ARG RUST_VERSION={channel}")),
+            "images/{image}/Dockerfile must default RUST_VERSION to {channel}"
+        );
+    }
+}

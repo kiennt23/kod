@@ -539,6 +539,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         self.say(format!("Wrote {} (mode 0600).", target.display()))?;
         self.directories(c)?;
         let notes = self.generate(c, plan)?;
+        self.first_snapshot(target)?;
         let todo = self.missing(c)?;
         for note in notes {
             self.say(note)?;
@@ -1192,6 +1193,115 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 self.say("  ! The build did not finish. Fix what docker reported, then run kod-host init again.")?;
                 Ok(None)
             }
+        }
+    }
+
+    /// On a connected host with no approved documents yet, offers to approve and activate the
+    /// first one: the person's own design document, or a starter written for them to edit.
+    /// Anything that goes wrong is said and left to `kod-host snapshot stage` and `activate`.
+    fn first_snapshot(&mut self, target: &Path) -> Result<()> {
+        let Ok(config) = FsConfig::load_for_snapshot(target) else {
+            return Ok(());
+        };
+        let active = config.paths.approval_manifest.clone();
+        if active.exists() {
+            return Ok(());
+        }
+        let Some(dir) = active.parent().map(Path::to_path_buf) else {
+            return Ok(());
+        };
+        let people: Value = serde_json::from_slice(
+            &std::fs::read(config.paths.policy_dir.join("people.json")).unwrap_or_default(),
+        )
+        .unwrap_or(Value::Null);
+        let Some(owner) = people["owner"].as_str().map(String::from) else {
+            return Ok(());
+        };
+        let repo = config.github.product.repo.clone();
+        self.section(
+            "Approved documents",
+            "kod works only from documents you have approved, such as a design note for the\nrepository; a run reads them and nothing else. This host has none yet.",
+        )?;
+        if !self.ask_yes("Add the first one now?", true)? {
+            return Ok(());
+        }
+        let starter = target
+            .parent()
+            .map(|p| p.join("design.md"))
+            .unwrap_or_else(|| PathBuf::from("design.md"));
+        let file: PathBuf = self.ask(
+            "Design document",
+            &format!(
+                "A text file describing {repo} and what kod may change there.\nEnter writes a short starter at {} that you can edit later.",
+                starter.display()
+            ),
+            Some(starter.display().to_string()),
+            Box::new(|s: &str| Ok(expand_home(s.trim()))),
+        )?;
+        if file == starter && !file.exists() {
+            let text = format!(
+                "# {repo}: design for kod\n\nkod may work on issues in {repo} that a maintainer labels for it. It pushes only to\nagent/* branches and opens draft pull requests; a person reviews and merges every change.\n\nIn scope: small, self-contained changes that an issue describes, with tests.\nOut of scope: secrets and credentials, CI and release configuration, and anything the issue\ndoes not ask for.\n\nEdit this file to describe the repository's real design, then stage it again with\nkod-host snapshot stage and kod-host snapshot activate.\n"
+            );
+            create_private_file(&file, text.as_bytes())?;
+            self.say(format!("Wrote the starter {}.", file.display()))?;
+        }
+        if !file.is_file() {
+            self.say(format!(
+                "  ! {} is not a file; add a document later with kod-host snapshot stage.",
+                file.display()
+            ))?;
+            return Ok(());
+        }
+        if !self.ask_yes(
+            &format!(
+                "Do you, {owner}, approve {} as the design kod works from? Your yes is recorded as the sign-off.",
+                file.display()
+            ),
+            true,
+        )? {
+            return Ok(());
+        }
+        let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let out = dir.join(format!("staged-{}", at.replace([':', '-'], "")));
+        let result = (|| -> Result<()> {
+            if !dir.exists() {
+                std::fs::create_dir_all(&dir)?;
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+            let manifest = crate::snapshot::stage(
+                &config,
+                &out,
+                &[crate::snapshot::Doc {
+                    link: "design".into(),
+                    file: file.clone(),
+                }],
+                &crate::snapshot::Approval {
+                    reference: format!("kod-host init, confirmed by {owner} at {at}"),
+                    by: Some(owner.clone()),
+                    class: None,
+                    at: at.clone(),
+                },
+            )?;
+            let (api, app, key, installation) = (
+                self.options.api.clone(),
+                config.github.app.app_id,
+                config.github.app.private_key.clone(),
+                config.github.product.installation_id,
+            );
+            crate::records::activate_with(&config, &manifest, &|| {
+                lookup::open_run_heads(&api, app, &key, &repo, installation)
+            })
+        })();
+        match result {
+            Ok(()) => self.say(format!(
+                "Approved and activated {} as kod's design document.",
+                file.display()
+            )),
+            Err(e) => self.say(format!(
+                "  ! It was not activated: {e:#}\n  Try again with: kod-host snapshot stage --config {0} --out DIR --doc design={1} --approval-ref REF,\n  then kod-host snapshot activate --config {0} --manifest DIR/manifest.json",
+                target.display(),
+                file.display()
+            )),
         }
     }
 
