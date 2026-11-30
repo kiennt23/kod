@@ -15,7 +15,7 @@
 //! is 0 while queued, 1 once its effect is committed, and 2 when it failed
 //! `MAX_ATTEMPTS` times (a dead letter, kept with its last error).
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{path::Path, time::Duration};
 
 pub use crate::bindings::{bind_once, binding};
@@ -117,10 +117,32 @@ pub(super) fn requeue_labels(c: &Connection, ticket: &str, delivery: &str) -> Re
     retire_labels(c, ticket, delivery)
 }
 
+/// Opens the existing store at `path` for reading only. It waits up to BUSY_TIMEOUT like a
+/// writer: in WAL mode a reader can still find the store locked, for example while the last
+/// connection to close checkpoints, and on a slow disk that takes far longer than a few ms.
+pub fn open_read_only(path: &Path) -> Result<Connection> {
+    let c = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {}", path.display()))?;
+    c.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(c)
+}
+
 /// Opens (creating if needed) the store at `path`.
 pub fn open(path: &Path) -> Result<Connection> {
     let mut c = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     c.busy_timeout(BUSY_TIMEOUT)?;
+    // WAL, so readers (the runner's stop checks, status, recovery) never wait for a writer's
+    // commit, and a commit syncs once. In the default rollback journal every commit holds the
+    // whole file exclusively through several syncs, and on a slow disk a reader gave up.
+    let mode: String = c.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get(0))?;
+    ensure!(
+        mode.eq_ignore_ascii_case("wal"),
+        "{} could not enter WAL mode: {mode}",
+        path.display()
+    );
     c.pragma_update(None, "synchronous", "FULL")?;
     // So the delete inside INSERT OR REPLACE fires `runs_are_kept`.
     c.pragma_update(None, "recursive_triggers", true)?;

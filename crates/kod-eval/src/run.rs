@@ -927,15 +927,19 @@ pub fn launch(args: &[String], name: &str, limit: Duration, stop_file: &Path) ->
         }
         match ending {
             Some(Launch::TimedOut) if Instant::now() < deadline + TIMEOUT_GRACE => {
-                // pkill exits 0 or 1. Anything else, such as no free pid in
-                // the container for the exec, means the agent can't be
-                // stopped from inside, so the container goes.
+                // pkill exits 0 or 1. 137 is this pkill killed by the
+                // entrypoint's own `kill -KILL -1` once the agent ended, which
+                // only root in the container can send: the agent is already
+                // stopped and the entrypoint is archiving /work, so killing
+                // the container now would lose the work. Anything else, such
+                // as no free pid in the container for the exec, means the
+                // agent can't be stopped from inside, so the container goes.
                 let pkill = Command::new("docker")
                     .args(["exec", name, "pkill", "-KILL", "-u", "agent"])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
-                if !pkill.is_ok_and(|s| matches!(s.code(), Some(0 | 1))) {
+                if !pkill.is_ok_and(|s| matches!(s.code(), Some(0 | 1 | 137))) {
                     let _ = docker(&sv(&["kill", name]));
                 }
             }

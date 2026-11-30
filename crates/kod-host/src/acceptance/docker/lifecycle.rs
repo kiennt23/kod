@@ -239,6 +239,12 @@ fn pulls_where(h: &Fixture, run: &str, keep: impl Fn(&Value) -> bool) -> Result<
 /// A fresh authorized request after a stop: the old run stays ended and a new run completes.
 async fn fresh_run_completes(h: &Fixture, old: &str, nonce: &str) -> Result<bool> {
     let (run, state) = completed(h, nonce).await?;
+    if state != "done" {
+        eprintln!(
+            "fresh run {run} ended {state}: {}",
+            h.run_reason(&run).unwrap_or_default()
+        );
+    }
     Ok(run != old && state == "done")
 }
 

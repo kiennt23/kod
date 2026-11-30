@@ -326,9 +326,18 @@ async fn conformance(h: &mut Fixture, evidence: &Path, execution: &mut Execution
             )?,
         )?;
     }
+    let published = state == "done" && same && trailers && pr.is_some_and(|p| p["draft"] == true);
+    if !published {
+        // The report keeps only fixed codes; the reason a run ended is for whoever reads the log.
+        eprintln!(
+            "scenario draft-pr-story-agent-trailers failed: {run} ended {state} ({}), pr {}, tree matches {same}, trailers {trailers}",
+            h.run_reason(&run).unwrap_or_default(),
+            pr.is_some()
+        );
+    }
     execution.scenarios.push(observed(
         "draft-pr-story-agent-trailers",
-        state == "done" && same && trailers && pr.is_some_and(|p| p["draft"] == true),
+        published,
         Observation {
             code: ObservationCode::Published,
             head_sha: head.map(str::to_owned),

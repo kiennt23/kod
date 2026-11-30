@@ -1,7 +1,7 @@
 //! Scenarios that drive the real gateway, proxy, collector, refresh and gate-container code
 //! against the running host. Each returns named checks; a scenario passes only if all hold.
 use super::{
-    fixture::{Fixture, private_write},
+    fixture::{self, Fixture, private_write},
     provider::Remote,
 };
 use crate::{
@@ -121,7 +121,7 @@ impl Ctx {
         Ok(())
     }
     fn decisions(&self) -> Result<Vec<Value>> {
-        let c = rusqlite::Connection::open(&self.config.paths.audit_db)?;
+        let c = fixture::audit_reader(&self.config.paths.audit_db)?;
         let mut s = c.prepare("SELECT payload FROM audit ORDER BY seq")?;
         let rows = s
             .query_map([], |r| r.get::<_, String>(0))?
@@ -135,7 +135,7 @@ impl Ctx {
 }
 
 fn refused_over_spend(c: &Ctx, run: &str) -> bool {
-    let Ok(rows) = rusqlite::Connection::open(&c.config.paths.audit_db).and_then(|a| {
+    let Ok(rows) = fixture::audit_reader(&c.config.paths.audit_db).and_then(|a| {
         let mut s = a.prepare("SELECT payload FROM audit")?;
         s.query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()

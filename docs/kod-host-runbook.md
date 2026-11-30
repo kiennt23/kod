@@ -48,6 +48,8 @@ To fill the file in by hand instead, copy `config/connected.example.json`. The f
 
 Secrets are files, not values in the config. Key files must be owner-only (no group or other access); directories holding credentials must be mode 0700.
 
+The dispatcher DB and the audit DB are SQLite in WAL mode, so each has `-wal` and `-shm` files beside it with the database's own mode. Copy a database together with its `-wal` file while the host is stopped, or use `sqlite3 <db> ".backup <copy>"` while it runs.
+
 ## Serve
 
 Startup order is fixed and the first failure stops the host:

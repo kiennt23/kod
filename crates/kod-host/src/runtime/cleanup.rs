@@ -192,10 +192,7 @@ impl Runtime {
     }
 
     fn bound_ids(&self) -> Result<Vec<String>> {
-        let c = rusqlite::Connection::open_with_flags(
-            &self.config.paths.dispatcher_db,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
+        let c = kod_dispatcher::store::open_read_only(&self.config.paths.dispatcher_db)?;
         let mut statement = c.prepare("SELECT run_seq FROM run_bindings ORDER BY run_seq")?;
         Ok(statement
             .query_map([], |r| r.get::<_, i64>(0))?

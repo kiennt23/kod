@@ -966,10 +966,7 @@ pub fn safety_cleanup(config: &crate::config::FsConfig) -> Result<()> {
     let db = &config.paths.dispatcher_db;
     if db.exists() {
         let ids: Result<Vec<String>> = (|| {
-            let c = rusqlite::Connection::open_with_flags(
-                db,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )?;
+            let c = kod_dispatcher::store::open_read_only(db)?;
             let mut st = c.prepare("SELECT run_seq FROM run_bindings ORDER BY run_seq")?;
             let seqs = st
                 .query_map([], |r| r.get::<_, i64>(0))?
