@@ -384,7 +384,7 @@ The tracker connects to the harness in two places, so pluggability needs two pie
 
 ## Subscription auth for vendor runners
 
-**Decision:** the owner approved subscription auth for the vendor runners (Claude Code, Codex CLI, Cursor CLI), so the team can use the plans it already pays for instead of per-token API billing. The runner contract gets an auth mode. `api_key` sends model traffic through kod-llm-proxy, as today. `subscription` uses the vendor's own login on a dedicated business seat. kod-loop always uses `api_key` or a cloud provider, because only vendor tools can use a subscription login.
+**Decision:** the owner approved subscription auth for the vendor runners (Claude Code, Codex CLI, Cursor CLI), so the team can use the plans it already pays for instead of per-token API billing. The runner contract gets an auth mode. `api_key` sends model traffic through kod-llm-proxy, as today. `subscription` uses the vendor's own login on a dedicated business seat. kod-loop uses `api_key`, a cloud provider, or `chatgpt_plan` (below).
 
 | Tool | Log in once | How each run gets it | Proxy in path? |
 | --- | --- | --- | --- |
@@ -426,6 +426,13 @@ The tracker connects to the harness in two places, so pluggability needs two pie
 - Use a dedicated business seat for Kod, never a personal one. The audit log records that seat.
 - Business plans only: Claude Team or Enterprise with Claude Code, ChatGPT Business or Enterprise, Cursor Business. Personal plans fail the compliance profile.
 - Before relying on automated use of a seat, confirm with each vendor that it is allowed. This is an open item.
+
+**ChatGPT plan for kod-loop (`chatgpt_plan`).** Owner request, 2026-11-30. Since September 2026 OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) lets open-source and locally hosted apps draw on a ChatGPT Plus or Pro plan through the Responses API, with self-serve registration. kod uses it as a gateway endpoint, not as a vendor runner:
+
+- The gateway holds the sign-in and refreshes it; the sandbox never sees it, so the credential-inside-the-sandbox exception does not apply. `kod-host chatgpt login` signs in once on the host.
+- The proxy stays in the path: the model allowlist, shape checks, routing decision, token and request budgets, audit capture and kill switch all hold. The cost budget does not bind, because plan usage has no per-token price.
+- The gateway translates the Messages API to the Responses API and back (see the [LLM gateway runbook](llm-gateway-runbook.md#chatgpt-plan)). The route has no output cap, so the reservation, not `max_tokens`, bounds a response.
+- Personal plans (Plus, Pro) are what the route offers, which departs from the business-seat rule below. Routing decides where `chatgpt_plan` is allowed, like any endpoint; for restricted data, check the plan's data terms first.
 
 **Spike before building.** For each of the 3 tools, inside the Kod sandbox, verify:
 

@@ -212,6 +212,30 @@ impl FsConfig {
             parse_limit(name, &value.to_string())?;
         }
         parse_paths(&m.allowed_paths)?;
+        if m.provider == crate::config::Provider::Chatgpt {
+            // The plan token is issued for this resource only; sending it
+            // anywhere else would hand it to another host.
+            ensure!(
+                m.upstream.trim_end_matches('/') == kod_llm_proxy::chatgpt::UPSTREAM,
+                "a ChatGPT plan needs model.upstream {}",
+                kod_llm_proxy::chatgpt::UPSTREAM
+            );
+            ensure!(
+                m.allowed_paths == "/v1/messages",
+                "a ChatGPT plan needs model.allowed_paths \"/v1/messages\" (count_tokens has no plan route)"
+            );
+            if let Ok(bytes) = read_private(&m.api_key_file) {
+                let creds =
+                    kod_llm_proxy::chatgpt::Credentials::parse(&String::from_utf8_lossy(&bytes))
+                        .context(
+                            "model.api_key_file must hold the sign-in from kod-host chatgpt login",
+                        )?;
+                ensure!(
+                    creds.has_plan_scope(),
+                    "the ChatGPT sign-in was not granted plan usage; run kod-host chatgpt login again"
+                );
+            }
+        }
         let prices = text(&m.prices)?;
         strict_json::<serde_json::Value>(prices.as_bytes())?;
         parse_prices(&prices, &m.models)?;

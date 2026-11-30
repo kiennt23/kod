@@ -372,7 +372,20 @@ fn assemble(
     drop(kod_dispatcher::store::open(&p.dispatcher_db)?);
     let policy = Arc::new(kod_policy::Policy::load(&p.policy_dir).context("loading policy")?);
     let audit = Arc::new(kod_audit::AuditLog::open(&p.audit_db).context("opening audit log")?);
-    let key = String::from_utf8(crate::config::read_private(&m.api_key_file)?)?;
+    let auth = match m.provider {
+        crate::config::Provider::Anthropic => {
+            let key = String::from_utf8(crate::config::read_private(&m.api_key_file)?)?;
+            kod_llm_proxy::Auth::ApiKey(key.trim().parse().context("invalid model api key")?)
+        }
+        crate::config::Provider::Chatgpt => {
+            // Checks the file is owner-only before the gateway takes it over.
+            crate::config::read_private(&m.api_key_file)?;
+            kod_llm_proxy::Auth::Plan(Arc::new(
+                kod_llm_proxy::chatgpt::PlanLogin::load(&m.api_key_file)
+                    .context("loading the ChatGPT sign-in")?,
+            ))
+        }
+    };
     let models = m.models.clone();
     let prices = kod_llm_proxy::config::parse_prices(
         &String::from_utf8(crate::config::read_local(&m.prices)?)?,
@@ -382,7 +395,7 @@ fn assemble(
         endpoint: kod_llm_proxy::Endpoint {
             name: m.endpoint_name.clone(),
             upstream: m.upstream.trim_end_matches('/').to_owned(),
-            api_key: key.trim().parse().context("invalid model api key")?,
+            auth,
         },
         allowed_paths: kod_llm_proxy::config::parse_paths(&m.allowed_paths)?,
         limits: kod_llm_proxy::Limits {

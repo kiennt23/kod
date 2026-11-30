@@ -62,7 +62,7 @@ async fn queued_and_streaming_calls_cancel_within_deadline() {
         endpoint: Endpoint {
             name: "placeholder".into(),
             upstream: silent_upstream(connections.clone()).await,
-            api_key: "key".parse().unwrap(),
+            auth: kod_llm_proxy::Auth::ApiKey("key".parse().unwrap()),
         },
         allowed_paths: vec!["/v1/messages".into()],
         limits: Limits {

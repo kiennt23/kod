@@ -81,6 +81,8 @@ pub struct Setup {
     pub limits: Limits,
     pub run: RunSpec,
     pub endpoint: &'static str,
+    /// None: the API key "real-key".
+    pub auth: Option<kod_llm_proxy::Auth>,
 }
 
 impl Default for Setup {
@@ -89,6 +91,7 @@ impl Default for Setup {
             limits: limits(),
             run: run(&[CLASS], budget()),
             endpoint: ENDPOINT,
+            auth: None,
         }
     }
 }
@@ -100,7 +103,9 @@ pub async fn gateway(upstream: &str, s: Setup) -> Gateway {
         endpoint: Endpoint {
             name: s.endpoint.into(),
             upstream: upstream.into(),
-            api_key: "real-key".parse().unwrap(),
+            auth: s
+                .auth
+                .unwrap_or_else(|| kod_llm_proxy::Auth::ApiKey("real-key".parse().unwrap())),
         },
         allowed_paths: vec!["/v1/messages".into(), "/v1/messages/count_tokens".into()],
         limits: s.limits,

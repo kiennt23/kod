@@ -70,6 +70,11 @@ fn default_poll_seconds() -> u64 {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FsModel {
+    /// Who serves the model. With `chatgpt`, `upstream` must be
+    /// https://api.openai.com and `api_key_file` holds the sign-in written by
+    /// `kod-host chatgpt login` instead of a key.
+    #[serde(default)]
+    pub provider: Provider,
     pub endpoint_name: String,
     pub upstream: String,
     pub api_key_file: PathBuf,
@@ -83,6 +88,16 @@ pub struct FsModel {
     pub max_concurrent: usize,
     pub run_max_tokens: u64,
     pub run_max_cost_micro_usd: u64,
+}
+/// The model provider behind the gateway.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provider {
+    /// An endpoint serving the Anthropic Messages API, paid by API key.
+    #[default]
+    Anthropic,
+    /// A ChatGPT Plus or Pro plan through Sign in with ChatGPT.
+    Chatgpt,
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

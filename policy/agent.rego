@@ -56,16 +56,18 @@ endpoint_allowed(c) if input.endpoint in data.config.routing.classes[c].endpoint
 grant if {
 	input.action == "model_request"
 	is_agent
-	input.run.auth_mode in {"api_key", "cloud"}
+	model_auth_ok
 	run_classes_known
 	every c in input.run.data_classes {
 		endpoint_allowed(c)
 	}
 }
 
-model_auth_ok if input.run.auth_mode in {"api_key", "cloud"}
+# chatgpt_plan: a ChatGPT plan held by the gateway (Sign in with ChatGPT).
+# Unlike a vendor runner's login, the sandbox never holds the credential.
+model_auth_ok if input.run.auth_mode in {"api_key", "cloud", "chatgpt_plan"}
 
-deny contains "model_request needs auth_mode api_key or cloud" if {
+deny contains "model_request needs auth_mode api_key, cloud or chatgpt_plan" if {
 	input.action == "model_request"
 	input.run.auth_mode
 	not model_auth_ok

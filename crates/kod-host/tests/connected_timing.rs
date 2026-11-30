@@ -93,7 +93,7 @@ async fn cancel_revokes_queued_and_streaming_requests() {
         endpoint: Endpoint {
             name: "placeholder".into(),
             upstream: format!("http://{address}"),
-            api_key: "fixture-key".parse().unwrap(),
+            auth: kod_llm_proxy::Auth::ApiKey("fixture-key".parse().unwrap()),
         },
         allowed_paths: vec!["/v1/messages".into()],
         limits: Limits {

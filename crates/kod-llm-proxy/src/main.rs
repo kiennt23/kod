@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, bail};
 use kod_audit::AuditLog;
 use kod_llm_proxy::{
-    Config, DEFAULT_ALLOWED_PATHS, DEFAULT_MAX_BODY, DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_REQUESTS,
-    DEFAULT_MAX_TOKENS, Endpoint, Limits, app, config,
+    Auth, Config, DEFAULT_ALLOWED_PATHS, DEFAULT_MAX_BODY, DEFAULT_MAX_CONCURRENT,
+    DEFAULT_MAX_REQUESTS, DEFAULT_MAX_TOKENS, Endpoint, Limits, app, chatgpt::PlanLogin, config,
 };
 use kod_policy::Policy;
 use std::{path::PathBuf, sync::Arc};
@@ -45,9 +45,19 @@ async fn main() -> Result<()> {
         endpoint: Endpoint {
             name,
             upstream: required("KOD_UPSTREAM")?.trim_end_matches('/').to_owned(),
-            api_key: required("KOD_API_KEY")?
-                .parse()
-                .context("KOD_API_KEY is not a valid header value")?,
+            // KOD_CHATGPT_LOGIN (a sign-in file from `kod-host chatgpt login`)
+            // makes the endpoint a ChatGPT plan; otherwise KOD_API_KEY is
+            // the Anthropic API key.
+            auth: match std::env::var("KOD_CHATGPT_LOGIN") {
+                Ok(path) => Auth::Plan(Arc::new(
+                    PlanLogin::load(&PathBuf::from(path)).context("KOD_CHATGPT_LOGIN")?,
+                )),
+                Err(_) => Auth::ApiKey(
+                    required("KOD_API_KEY")?
+                        .parse()
+                        .context("KOD_API_KEY is not a valid header value")?,
+                ),
+            },
         },
         allowed_paths: config::parse_paths(&env("KOD_ALLOWED_PATHS", DEFAULT_ALLOWED_PATHS))?,
         limits: Limits {

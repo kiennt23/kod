@@ -8,7 +8,7 @@ fn config(dir: &tempfile::TempDir) -> Config {
         endpoint: Endpoint {
             name: ENDPOINT.into(),
             upstream: "http://127.0.0.1:1".into(),
-            api_key: "key".parse().unwrap(),
+            auth: kod_llm_proxy::Auth::ApiKey("key".parse().unwrap()),
         },
         allowed_paths: vec!["/v1/messages".into()],
         limits: limits(),
