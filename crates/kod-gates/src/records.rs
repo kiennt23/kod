@@ -2,7 +2,10 @@ use crate::Artifacts;
 use anyhow::{Context, Result, bail};
 use kod_tracker::{Delivery, Issue, Rework, ReworkKind, State, Tracker, Webhook};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -11,6 +14,9 @@ pub struct Snapshot {
     pub requester: String,
     pub required: Vec<String>,
     pub current: BTreeMap<String, String>,
+    /// Per link, the older revisions the host still accepts for this story's contexts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub acceptable: BTreeMap<String, Vec<String>>,
 }
 
 /// Read-only bridge for host-maintained tracker and approval snapshots.
@@ -31,6 +37,17 @@ impl Artifacts for HostRecords {
             .get(link)
             .cloned()
             .context("unknown approved artifact")
+    }
+    /// The host filtered `acceptable` for this story's contexts when it wrote the snapshot.
+    fn compatible(&self, link: &str, _contexts: &[String]) -> Result<BTreeSet<String>> {
+        Ok(self
+            .read()?
+            .acceptable
+            .get(link)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect())
     }
 }
 

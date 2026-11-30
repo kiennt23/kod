@@ -61,7 +61,7 @@ pub fn evidence(
 /// `rework` comes from the dispatcher's records: kod-status renders an empty list as "none"
 /// (kod-status/src/lib.rs:160-161), so this function never invents one.
 /// Artifact `draft` and `in_review` are unknown here, not "none"; the snapshot carries the
-/// approved revision only.
+/// approved revision and the older revisions still compatible for the story's contexts.
 pub fn snapshot(
     tracker: &dyn Tracker,
     artifacts: &Artifacts,
@@ -90,14 +90,19 @@ pub fn snapshot(
     let (pins, _) = artifacts.pins(&issue.required_links())?;
     let artifacts = pins
         .into_iter()
-        .map(|(link, revision)| StatusArtifact {
-            stage: stage_of(&link),
-            link,
-            approved: Some(revision),
-            draft: None,
-            in_review: false,
+        .map(|(link, revision)| {
+            Ok(StatusArtifact {
+                stage: stage_of(&link),
+                compatible: kod_gates::Artifacts::compatible(artifacts, &link, &issue.contexts)?
+                    .into_iter()
+                    .collect(),
+                link,
+                approved: Some(revision),
+                draft: None,
+                in_review: false,
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
     Ok(Snapshot {
         story: issue,
         tickets,

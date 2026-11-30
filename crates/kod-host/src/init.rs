@@ -1282,6 +1282,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                     by: Some(owner.clone()),
                     class: None,
                     at: at.clone(),
+                    breaking: false,
                 },
             )?;
             let (api, app, key, installation) = (

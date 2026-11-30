@@ -26,6 +26,7 @@ pub fn snapshot() -> Snapshot {
             approved: Some("design-v3".into()),
             draft: None,
             in_review: false,
+            compatible: vec![],
         }],
         pulls: vec![Pull {
             ticket: "TASK-1".into(),

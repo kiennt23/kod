@@ -514,3 +514,15 @@ fn incomplete_document_sets_and_blocked_rework_do_not_look_complete() {
     .unwrap();
     assert_eq!(stage(&v, Stage::Design), Status::Blocked);
 }
+
+#[test]
+fn a_pin_the_host_records_as_compatible_is_not_stale() {
+    let mut snapshot = snapshot();
+    snapshot.artifacts[0].compatible = vec!["design-v2".into()];
+    let records = Records {
+        snapshot,
+        runs: vec![run()],
+    };
+    let text = compute(&records, "FAKE-1").unwrap().render();
+    assert!(!text.contains("stale inputs"), "{text}");
+}

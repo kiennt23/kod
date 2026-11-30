@@ -44,11 +44,20 @@ pub struct Evidence {
 /// Unknown, unapproved or deleted links MUST return an error.
 pub trait Artifacts {
     fn current(&self, pinned_link: &str) -> Result<String>;
+    /// Older revisions of `link` still acceptable for work in `contexts`: a domain model
+    /// version whose newer approved versions break none of those contexts. The registry
+    /// records this at approval; the default, and any registry that doesn't, accepts none.
+    fn compatible(&self, _link: &str, _contexts: &[String]) -> Result<BTreeSet<String>> {
+        Ok(BTreeSet::new())
+    }
 }
 
+/// Every required link must be pinned once, at its current revision or at an older one the
+/// registry accepts for the ticket's `contexts`; any other pin is superseded or foreign.
 pub fn check_pins(
     pins: &[String],
     required_links: &[String],
+    contexts: &[String],
     artifacts: &dyn Artifacts,
 ) -> Result<()> {
     if required_links.is_empty() {
@@ -58,15 +67,28 @@ pub fn check_pins(
     if unique.len() != pins.len() {
         bail!("duplicate run pins");
     }
-    let mut required = BTreeSet::new();
+    let mut used = BTreeSet::new();
     for link in required_links {
         let current = artifacts.current(link)?;
         if current.trim().is_empty() {
             bail!("artifact registry returned an empty revision");
         }
-        required.insert(current);
+        if unique.contains(&current) {
+            used.insert(current);
+            continue;
+        }
+        let mut older = artifacts
+            .compatible(link, contexts)?
+            .into_iter()
+            .filter(|r| unique.contains(r) && !used.contains(r));
+        match (older.next(), older.next()) {
+            (Some(r), None) => {
+                used.insert(r);
+            }
+            _ => bail!("required inputs are missing or superseded"),
+        }
     }
-    if unique != required {
+    if used != unique {
         bail!("required inputs are missing or superseded");
     }
     Ok(())
@@ -318,7 +340,12 @@ impl Gates<'_> {
         {
             bail!("run evidence is missing or does not bind this head and policy");
         }
-        check_pins(&e.pins, &issue.required_links(), self.artifacts)
+        check_pins(
+            &e.pins,
+            &issue.required_links(),
+            &issue.contexts,
+            self.artifacts,
+        )
     }
 
     fn approved(

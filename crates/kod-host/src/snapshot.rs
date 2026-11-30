@@ -53,6 +53,8 @@ pub struct Approval {
     pub class: Option<String>,
     /// RFC 3339, UTC.
     pub at: String,
+    /// Escalate: record no older domain revision as compatible, whatever the diff says.
+    pub breaking: bool,
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -160,16 +162,27 @@ pub fn stage(config: &FsConfig, out: &Path, docs: &[Doc], approval: &Approval) -
                 approved_by: by.clone(),
                 approved_at: approval.at.clone(),
                 approval_ref: approval.reference.trim().to_string(),
+                compatible_with: Default::default(),
             },
             bytes,
         ));
     }
     let root = active.parent().context("no active directory")?;
-    for kept in current.into_iter().filter(|a| !links.contains(&a.link)) {
+    for kept in current.iter().filter(|a| !links.contains(&a.link)).cloned() {
         let bytes = crate::config::read_private(&root.join(&kept.path))?;
         staged.push((kept, bytes));
     }
-    check_domain(&staged)?;
+    let new_domain = check_domain(&staged)?;
+    if let (Some(new_domain), false) = (new_domain, approval.breaking) {
+        let mut old = Vec::new();
+        for a in current.iter().filter(|a| a.link.starts_with("domain/")) {
+            old.push((a.clone(), crate::config::read_private(&root.join(&a.path))?));
+        }
+        // An active set that no longer forms a domain can't be compared: nothing is compatible.
+        if let Ok(Some(old_domain)) = check_domain(&old) {
+            record_compatibility(&mut staged, &current, &old_domain, &new_domain);
+        }
+    }
     for (artifact, bytes) in &staged {
         let path = out.join(&artifact.path);
         if let Some(dir) = path.parent().filter(|d| *d != out) {
@@ -190,15 +203,59 @@ pub fn stage(config: &FsConfig, out: &Path, docs: &[Doc], approval: &Approval) -
     Ok(path)
 }
 
+/// Each domain document with a new revision records which older revisions of its link stay
+/// acceptable, and for which contexts they don't: those the model diff finds broken. A model
+/// whose own context is broken keeps none, since only that context's work pins it.
+fn record_compatibility(
+    staged: &mut [(Artifact, Vec<u8>)],
+    active: &[Artifact],
+    old: &kod_domain::Domain,
+    new: &kod_domain::Domain,
+) {
+    let broken = kod_domain::diff::compare(old, new).breaking_contexts;
+    for (artifact, _) in staged.iter_mut() {
+        let Some(rest) = artifact.link.strip_prefix("domain/") else {
+            continue;
+        };
+        let Some(previous) = active
+            .iter()
+            .find(|a| a.link == artifact.link && a.revision != artifact.revision)
+        else {
+            continue;
+        };
+        artifact.compatible_with.clear();
+        if rest != "context-map" && broken.contains(rest) {
+            continue;
+        }
+        let with = |older: &[String]| -> Vec<String> {
+            older
+                .iter()
+                .cloned()
+                .chain(broken.iter().cloned())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        for (older, contexts) in &previous.compatible_with {
+            artifact
+                .compatible_with
+                .insert(older.clone(), with(contexts));
+        }
+        artifact
+            .compatible_with
+            .insert(previous.revision.clone(), with(&[]));
+    }
+}
+
 /// When the snapshot holds domain documents, they must be one valid domain: the context map and
 /// a model for each context it lists, each staged under its own `domain/<context>` link.
-fn check_domain(staged: &[(Artifact, Vec<u8>)]) -> Result<()> {
+fn check_domain(staged: &[(Artifact, Vec<u8>)]) -> Result<Option<kod_domain::Domain>> {
     let domain: Vec<_> = staged
         .iter()
         .filter_map(|(a, bytes)| a.link.strip_prefix("domain/").map(|rest| (a, rest, bytes)))
         .collect();
     if domain.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).context("not UTF-8");
     let mut map = None;
@@ -219,6 +276,8 @@ fn check_domain(staged: &[(Artifact, Vec<u8>)]) -> Result<()> {
     }
     let map =
         map.context("domain models need the context map: add --doc domain/context-map=FILE")?;
-    kod_domain::Domain::new(map, models).context("the domain documents are not one valid model")?;
-    Ok(())
+    Ok(Some(
+        kod_domain::Domain::new(map, models)
+            .context("the domain documents are not one valid model")?,
+    ))
 }

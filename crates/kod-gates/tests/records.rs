@@ -14,6 +14,7 @@ fn host_records_are_reread_and_unknown_or_unavailable_inputs_fail() {
         requester: "alice".into(),
         required: vec!["design".into()],
         current: BTreeMap::from([("design".into(), "v1".into())]),
+        acceptable: BTreeMap::new(),
     };
     std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     let records = HostRecords(path.clone());

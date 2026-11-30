@@ -19,6 +19,11 @@ pub struct Artifact {
     pub approved_by: String,
     pub approved_at: String,
     pub approval_ref: String,
+    /// Domain documents only: each older revision of this link that is still acceptable, with
+    /// the bounded contexts for which it is NOT (a breaking change affected them). Recorded by
+    /// `snapshot stage` from the model diff; `--breaking` records none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compatible_with: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -115,6 +120,19 @@ impl Artifacts {
                 self.classes.contains(&artifact.class),
                 "unknown artifact class"
             );
+            ensure!(
+                artifact.compatible_with.is_empty() || artifact.link.starts_with("domain/"),
+                "only a domain document records compatible revisions"
+            );
+            for (older, contexts) in &artifact.compatible_with {
+                ensure!(
+                    !older.trim().is_empty()
+                        && older != &artifact.revision
+                        && older.starts_with(&format!("{}-", artifact.link.replace('/', "-")))
+                        && contexts.iter().all(|c| kod_domain::context_id(c).is_ok()),
+                    "invalid compatible revision record"
+                );
+            }
             ensure!(
                 !artifact.approval_ref.trim().is_empty(),
                 "missing recorded approval reference"
@@ -226,5 +244,25 @@ impl kod_gates::Artifacts for Artifacts {
             .find(|a| a.link == link)
             .map(|a| a.revision)
             .context("unknown approved artifact")
+    }
+
+    /// Older revisions whose recorded breaking contexts miss every one of `contexts`. Work that
+    /// names no context accepts none: only context-pinned work reads a domain model.
+    fn compatible(&self, link: &str, contexts: &[String]) -> Result<BTreeSet<String>> {
+        if contexts.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let artifact = self
+            .current_manifest()?
+            .artifacts
+            .into_iter()
+            .find(|a| a.link == link)
+            .context("unknown approved artifact")?;
+        Ok(artifact
+            .compatible_with
+            .into_iter()
+            .filter(|(_, breaks)| !breaks.iter().any(|c| contexts.contains(c)))
+            .map(|(older, _)| older)
+            .collect())
     }
 }
