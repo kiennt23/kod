@@ -14,8 +14,9 @@ tracker adapter is built. Sub-plan 6b-a adds the real GitHub App broker and
 Forge and the connected host (6b-b) is implemented. Acceptance (6b-c) has
 the `kod-host accept` command, evidence contract and a Docker conformance
 subset; the full Docker suite and live acceptance remain pending.
-Sub-plans 9 (upstream doc drafting) and 10 (domain model, DDD) are not
-started. The
+Sub-plan 9 (upstream doc drafting) is not started. Sub-plan 10 (domain
+model, DDD) has its first slice: the `kod-domain` crate reads, validates and
+compares a repo's `docs/domain/` model. The
 per-sub-plan table is in the
 [phase 1 overview](docs/superpowers/plans/2026-10-14-phase1-overview.md).
 The dispatcher and the tool gateway are libraries until 6b wires them into a
@@ -61,6 +62,7 @@ Docs live in this repo as Markdown. A build PR updates the README, the overview 
 | `crates/kod-host` | The `kod-host` binary: composes the dispatcher and both gateways, launches sandboxed runs, trusted collection, tracker credentials, status refresh. Implemented; live acceptance (6b-c) pending |
 | `crates/kod-gates` | Trusted check runner for pull requests |
 | `crates/kod-status` | The `kod status` CLI |
+| `crates/kod-domain` | A repo's `docs/domain/` model: file formats, validator and entry-by-entry compatibility diff, and the `kod-domain` CLI |
 | `images/sandbox`, `images/proxy` | Container images |
 
 How a case runs:

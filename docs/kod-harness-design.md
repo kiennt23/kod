@@ -139,7 +139,7 @@ Requirements analysis is where the agent helps most and is trusted least. Domain
 | Ubiquitous language glossary | Requirements (G1) | One glossary per bounded context. Each term has an ID, a definition, an example, the words not to use for it, and the requirement IDs that use it. Flags terms in briefs and stories that aren't in it. | Repo, `docs/domain/<context>/model.yaml` | Product owner (meaning) and tech lead (names in code) | Yes |
 | Subdomains | Requirements (G1) | Proposes which parts of the product are core, supporting or generic, from the brief's goals. | Repo, `docs/domain/context-map.yaml` | Product owner | Yes |
 | Bounded contexts and context map | Design (G3) | Proposes contexts where a hot spot shows a term with two meanings, and the relationship between each pair (customer/supplier, conformist, anti-corruption layer, shared kernel, published language). Maps each context to its code paths. | Repo, `docs/domain/context-map.yaml` | Tech lead and product owner | Yes |
-| Aggregates and domain events | Design (G3) | For each context: aggregates with their invariants, the commands they accept and the events they emit; events that cross a context boundary are marked as contracts. | Repo, `docs/domain/<context>/model.yaml` | Tech lead | Yes |
+| Aggregates and domain events | Design (G3) | For each context: aggregates with their root, entities, value objects, repository, invariants, the commands they accept and the events they emit; domain services for logic that belongs to no single aggregate; events that cross a context boundary are marked as contracts. | Repo, `docs/domain/<context>/model.yaml` | Tech lead | Yes |
 
 The workshop itself stays human. The agent prepares the board and writes it up; it doesn't run the session or settle a hot spot. **Every hot spot ends as something specific:** a story, a glossary term, an open question in the brief, or dropped with a reason. G1 can't pass while any is open. The template completeness check counts them.
 
@@ -161,6 +161,9 @@ terms:
 aggregates:
   - id: billing.invoice
     root: Invoice
+    repository: Invoices         # loads and saves whole aggregates
+    entities: [InvoiceLine]      # reached only through the root
+    value_objects: [Money, BillingPeriod]
     invariants:
       - id: billing.invoice.total-matches-lines
         rule: The total equals the sum of its lines, in the invoice currency.
@@ -169,25 +172,32 @@ aggregates:
 events:
   - id: billing.InvoiceIssued
     crosses: [notifications]    # a contract with these contexts
+services:
+  - id: billing.pricing
+    name: PricingService
+    does: Prices one billing period with the customer's plan.
+    uses: [billing.invoice]     # aggregates of this context only
 ```
+
+These are the tactical building blocks the coder works with. Every type name the model gives (root, entity, value object, repository, service) names one thing in its context, and a service works only with its own context's aggregates: work across contexts goes through events and the context map. Factories and application services stay in code; they don't change the model's meaning.
 
 The context map (`docs/domain/context-map.yaml`) lists each context with its subdomain and owner, and each relationship with its kind and direction.
 
 **How it is drafted.** A story gets a *domain* ticket in planning, before its code tickets. The dispatcher runs it like any other ticket, with the domain skills (event storming, glossary, context mapping, aggregate design) instead of the coding ones, and the run's draft PR may change only `docs/domain/**`. Review comments on that PR are the feedback loop; the approvers' CODEOWNERS approval and a human merge are the sign-off. A story that changes nothing in the model (most bug fixes) skips it.
 
-**Bootstrap: the first docs for a new repo.** A new repo has no approved design or domain model, and the dispatcher admits nothing without one. Setup closes that gap by asking you what you want and having the agent draft the specs, instead of having you write them first.
+**Bootstrap: the first docs for a new repo.** A new repo has no approved requirements, domain model or design, and the dispatcher admits nothing without an approved input. Setup closes that gap in the SDLC's order (requirements and domain at G1, then design at G3) by asking you what you want and having the agent draft the specs, instead of having you write them first. Setup closes that gap by asking you what you want and having the agent draft the specs, instead of having you write them first.
 
 1.  **Init asks about intent, not the repo.** `kod-host init` (and `repo add`) asks a few questions only a person can answer: what the repo is for and who uses it, what kod should achieve first, what is off-limits, and any constraints (regulated data, deadlines). It doesn't ask what the code does; the agent reads that itself.
 
-2.  **A scope note is approved first.** Init writes your answers into a short scope note, the starter design, which you approve on the spot as today. It is the approved input that lets one run start, and nothing more.
+2.  **A scope note is approved first.** Init writes your answers into a short scope note and you approve it on the spot. It is staged as the `scope` link, not as a design: it is the starting requirements, the one approved input that lets the first run start, and nothing more.
 
-3.  **Init files a bootstrap ticket.** One tracker issue, labelled for kod, with your answers in its body and the scope note pinned. Init doesn't call a model: drafting happens in the sandbox, behind the gateway, like every other run.
+3.  **Init files the first bootstrap ticket.** One tracker issue, labelled for kod, with your answers in its body and the scope note pinned. Init doesn't call a model: drafting happens in the sandbox, behind the gateway, like every other run.
 
-4.  **The agent drafts from the code and your answers.** The bootstrap run reads the repo (structure, README, names, tests, history) and opens one draft PR with a design doc, a first context map (contexts from the code's module structure, with their `paths`), a glossary per context (terms from the names in the code and your answers), and an event storming draft from the goals you gave. Where your answers and the code disagree, or a name means two things, it lists a hot spot instead of choosing.
+4.  **Requirements and domain first (G1).** The first bootstrap run reads the repo (structure, README, names, tests, history) and your answers, and opens a draft PR with a brief (`docs/brief.md`: purpose, users, goals, requirements with IDs, open questions), the subdomains in `docs/domain/context-map.yaml`, a glossary per candidate context (terms from the names in the code and your answers, `paths` from the module structure), and an event storming draft from the goals you gave. It holds no technical design. Where your answers and the code disagree, or a name means two things, it lists a hot spot instead of choosing. You resolve the hot spots in review; merging is the approval, and the brief and domain files are staged.
 
-5.  **You decide, then it is the snapshot.** You resolve the hot spots in review; merging the PR is the approval, and staging it replaces the scope note as the repo's design. From then on, tickets pin the real design and domain model.
+5.  **Then the technical design (G3).** Staging the G1 files lets the second bootstrap ticket start, pinned to the approved brief and domain model. Its run opens a draft PR with the design doc (`docs/design.md`), the context map's relationships, and each context's aggregates, events and services. It may refine a context's `paths` but not its glossary: a term it needs and lacks is a rework request against the G1 files, as for any coding run. Merging is the approval; from then on, tickets pin the real requirements, domain model and design.
 
-The bootstrap ticket is its own kind: admitted with only the scope note pinned, risk class low, and its PR may change only `docs/` (enforced by `protected-paths`, as for domain tickets). A repo that already has a design can skip it: init offers your own file instead, as it does today.
+Both bootstrap tickets are their own kind: admitted with only the scope note (then the G1 files) pinned, risk class low, and their PRs may change only `docs/` (enforced by `protected-paths`, as for domain tickets). The second is filed only when the first's files are active, so the design never comes before the requirements and the domain model. A repo that already has these documents can skip either step: init offers your own files instead.
 
 **Pinned inputs.** The tracker mapping gains a *bounded context* field. When a ticket names one or more contexts, the dispatcher adds to its required set the approved `domain/<context>` model for each, and the context map. A context the active map doesn't list refuses admission, with the reason commented. Each repo's registry entry says whether the field is required (`domain: required`) or used only when present (`domain: optional`, the default, so a repo without a model keeps working).
 
@@ -197,7 +207,7 @@ The bootstrap ticket is its own kind: admitted with only the scope note pinned, 
 
 | Change | Kind | Effect |
 |----|----|----|
-| A new term, aggregate, event, or context with no relationships yet | Compatible | Nothing goes stale. The manifest records the new revision as compatible with the old one |
+| A new term, aggregate, event, service, entity, value object or repository, or a context with no relationships yet | Compatible | Nothing goes stale. The manifest records the new revision as compatible with the old one |
 | Any change to an existing entry's meaning, name, paths or relationships | Breaking | The usual staleness: open PRs pinned to the old revision go back to draft, queued tickets go back to ready, linked docs are flagged |
 | A removed entry | Breaking | As above |
 | A new invariant on an existing aggregate, or a new consumer of an existing event | Breaking | As above. It adds a rule that existing code may break |

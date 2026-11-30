@@ -742,7 +742,7 @@ fn declining_the_build_leaves_the_image_for_later() {
 }
 
 #[test]
-fn repo_add_approves_and_activates_a_starter_design_on_a_new_host() {
+fn repo_add_approves_and_activates_a_starter_scope_note_on_a_new_host() {
     let (_dir, base) = host();
     fs::remove_file(base.join("snapshots/manifest.json")).unwrap();
     let target = base.join("connected.json");
@@ -769,12 +769,12 @@ fn repo_add_approves_and_activates_a_starter_design_on_a_new_host() {
     assert!(result.unwrap(), "{out}");
     assert!(out.contains("Approved and activated"), "{out}");
     assert!(out.contains("configuration valid"), "{out}");
-    let design = fs::read_to_string(base.join("design.md")).unwrap();
-    assert!(design.starts_with("# acme/app: design for kod"), "{design}");
+    let scope = fs::read_to_string(base.join("scope.md")).unwrap();
+    assert!(scope.starts_with("# acme/app: scope for kod"), "{scope}");
     let active: Value =
         serde_json::from_slice(&fs::read(base.join("snapshots/manifest.json")).unwrap()).unwrap();
     let doc = &active["artifacts"][0];
-    assert_eq!(doc["link"], "design");
+    assert_eq!(doc["link"], "scope");
     assert_eq!(doc["approved_by"], "kiennt23");
     assert!(
         doc["approval_ref"]
