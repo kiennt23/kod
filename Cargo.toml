@@ -3,6 +3,7 @@ members = [
     "crates/kod-host",
     "crates/kod-audit",
     "crates/kod-dispatcher",
+    "crates/kod-domain",
     "crates/kod-eval",
     "crates/kod-gates",
     "crates/kod-llm-proxy",
