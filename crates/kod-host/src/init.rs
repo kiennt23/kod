@@ -178,6 +178,10 @@ pub struct Options {
     pub web: String,
     /// The GitHub CLI, run with the person's own login to create the guard ruleset.
     pub gh: PathBuf,
+    /// Docker, used to find or build the sandbox image.
+    pub docker: PathBuf,
+    /// The kod source checkout, holding images/sandbox/Dockerfile and evals/VERSIONS.md.
+    pub source: PathBuf,
     /// Whether input is a terminal, so pasted keys can be read without echo.
     pub terminal: bool,
 }
@@ -188,6 +192,8 @@ impl Options {
             api: GITHUB_API.into(),
             web: GITHUB_WEB.into(),
             gh: "gh".into(),
+            docker: "docker".into(),
+            source: Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
             terminal: false,
         }
     }
@@ -542,7 +548,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 if number(c, "/github/product/repository_id").is_none() {
                     self.say(format!("Not ready yet: no repository is connected. Next: kod-host repo add --config {config}"))?;
                 } else if !digest_ok(c) {
-                    self.say(format!("Not ready yet: the sandbox image is not set. Build it, then run kod-host init --config {config} again."))?;
+                    self.say(format!("Not ready yet: the sandbox image is not set. Run kod-host init --config {config} again on a machine with docker, from a kod checkout, and answer yes to build it."))?;
                 } else if todo {
                     self.say(format!("Not ready yet ({e:#}). Supply the items above, then run kod-host check --config {config}."))?;
                 } else {
@@ -1116,6 +1122,67 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         }
     }
 
+    /// Offers to build the sandbox image here with docker, and returns its local image id.
+    /// `None` when docker or the kod source is missing, the person says no, or the build fails.
+    fn build_image(&mut self) -> Result<Option<String>> {
+        let docker = self.options.docker.clone();
+        let source = self.options.source.clone();
+        let dockerfile = source.join("images/sandbox/Dockerfile");
+        let has_docker = std::process::Command::new(&docker)
+            .args(["version", "--format", "{{.Server.Version}}"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !has_docker || !dockerfile.is_file() {
+            self.say(if has_docker {
+                "kod runs each task in a Docker container, built from images/sandbox/Dockerfile in the kod\nsource. Run kod-host init from a kod checkout to have it built."
+            } else {
+                "kod runs each task in a Docker container, and docker is not running here. Install or start\ndocker, then run kod-host init again to have the image built."
+            })?;
+            return Ok(None);
+        }
+        self.say(
+            "kod runs each task in a Docker container. Its image is not on this machine yet.",
+        )?;
+        if !self.ask_yes(
+            "Build it now with docker? The first build takes several minutes.",
+            true,
+        )? {
+            return Ok(None);
+        }
+        let iid = std::env::temp_dir().join(format!("kod-sandbox-{}.iid", random_hex()?));
+        let mut cmd = std::process::Command::new(&docker);
+        cmd.args(["build", "-t", IMAGE_NAMES[0], "--iidfile"])
+            .arg(&iid);
+        for arg in build_args(&source) {
+            cmd.args(["--build-arg", &arg]);
+        }
+        cmd.arg("-f").arg(&dockerfile).arg(&source);
+        self.say(format!(
+            "Building {} (docker's output follows)...",
+            IMAGE_NAMES[0]
+        ))?;
+        // Docker's progress goes straight to the terminal, not into the wizard's transcript.
+        let status = cmd
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::inherit())
+            .stderr(std::process::Stdio::inherit())
+            .status();
+        let id = std::fs::read_to_string(&iid).ok();
+        let _ = std::fs::remove_file(&iid);
+        match (status, id.map(|s| s.trim().to_string())) {
+            (Ok(s), Some(id)) if s.success() && digest(&id).is_ok() => {
+                self.say(format!("Built the sandbox image: {id}"))?;
+                Ok(Some(id))
+            }
+            _ => {
+                self.say("  ! The build did not finish. Fix what docker reported, then run kod-host init again.")?;
+                Ok(None)
+            }
+        }
+    }
+
     fn model(&mut self, d: &Value, c: &mut Value, plan: &mut Plan) -> Result<()> {
         let prices_path = PathBuf::from(text(c, "/model/prices").unwrap_or_default());
         let mut d = d.clone();
@@ -1361,17 +1428,23 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             let image = match current {
                 Some(image) => Some(image),
                 None => {
-                    let detected = detect_image();
+                    let detected = detect_image(&self.options.docker);
                     self.section("Sandbox image", "")?;
-                    self.ask_later(
-                        "Sandbox image digest",
-                        &format!(
-                            "The image each run uses, pinned by digest (name@sha256:...).{}\nTo build it, see \"Build the sandbox images\" in the README, push it to a registry, then read the\ndigest with: docker inspect --format '{{{{index .RepoDigests 0}}}}' IMAGE",
-                            if detected.is_some() { " Found one with docker; Enter takes it." } else { "" }
-                        ),
-                        detected,
-                        Box::new(digest),
-                    )?
+                    match detected {
+                        Some(found) => {
+                            self.say(format!("Found the sandbox image with docker: {found}"))?;
+                            Some(found)
+                        }
+                        None => match self.build_image()? {
+                            Some(built) => Some(built),
+                            None => self.ask_later(
+                                "Sandbox image",
+                                "The image each run uses, pinned so it cannot change underneath kod: a local image id\n(sha256:...) or a pushed name@sha256:.... Run kod-host init again on a machine with docker\nto have it built for you.",
+                                None,
+                                Box::new(digest),
+                            )?,
+                        },
+                    }
                 }
             };
             let image = image.unwrap_or(IMAGE_PLACEHOLDER.into());
@@ -1382,17 +1455,17 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         } else {
             self.section(
                 "Sandbox",
-                "The containers each run uses. Images are pinned by digest: build them (README, \"Build the\nsandbox images\"), push them, then read the digest with\ndocker inspect --format '{{index .RepoDigests 0}}' IMAGE",
+                "The containers each run uses, pinned so they cannot change underneath kod: a local image id\n(sha256:...) or a pushed name@sha256:.... The quick setup (kod-host init without --advanced)\nbuilds the image for you with docker.",
             )?;
             let agent: String = self.ask(
                 "sandbox.agent_image",
-                "The agent image, as name@sha256:<64 hex>.",
-                text(d, "/sandbox/agent_image").or_else(detect_image),
+                "The agent image, as sha256:<64 hex> or name@sha256:<64 hex>.",
+                text(d, "/sandbox/agent_image").or_else(|| detect_image(&self.options.docker)),
                 Box::new(digest),
             )?;
             let collector: String = self.ask(
                 "sandbox.collector_image",
-                "The collector image, as name@sha256:<64 hex>. Usually the same image.",
+                "The collector image, in the same form. Usually the same image.",
                 text(d, "/sandbox/collector_image").or(Some(agent.clone())),
                 Box::new(digest),
             )?;
@@ -1882,15 +1955,17 @@ fn digest_ok(c: &Value) -> bool {
         .as_str()
         .is_some_and(|s| digest(s).is_ok())
 }
-/// The sandbox image's digest, if docker has one of the README's image names pushed.
-fn detect_image() -> Option<String> {
-    for name in ["kod-connected-sandbox", "kod-sandbox-rust"] {
-        let output = std::process::Command::new("docker")
+/// The image names the README and `init` build the sandbox under.
+const IMAGE_NAMES: [&str; 2] = ["kod-sandbox-rust", "kod-connected-sandbox"];
+/// The sandbox image, pinned: its pushed digest when it has one, else its local image id.
+fn detect_image(docker: &Path) -> Option<String> {
+    for name in IMAGE_NAMES {
+        let output = std::process::Command::new(docker)
             .args([
                 "image",
                 "inspect",
                 "--format",
-                "{{range .RepoDigests}}{{println .}}{{end}}",
+                "{{range .RepoDigests}}{{println .}}{{end}}{{.Id}}",
                 name,
             ])
             .stderr(std::process::Stdio::null())
@@ -1898,12 +1973,47 @@ fn detect_image() -> Option<String> {
             .ok()?;
         if output.status.success() {
             let text = String::from_utf8_lossy(&output.stdout);
-            if let Some(found) = text.lines().map(str::trim).find(|l| digest(l).is_ok()) {
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            if let Some(found) = lines
+                .iter()
+                .find(|l| l.contains('@') && digest(l).is_ok())
+                .or_else(|| lines.iter().rev().find(|l| digest(l).is_ok()))
+            {
                 return Some(found.to_string());
             }
         }
     }
     None
+}
+/// The `--build-arg`s of the sandbox build in evals/VERSIONS.md, so the image built here
+/// matches the documented, pinned one. Falls back to the toolchain alone.
+fn build_args(source: &Path) -> Vec<String> {
+    let mut args: Vec<String> = std::fs::read_to_string(source.join("evals/VERSIONS.md"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("--build-arg "))
+        .map(|a| a.trim_end_matches('\\').trim().to_string())
+        .filter(|a| {
+            a.split_once('=').is_some_and(|(k, v)| {
+                !k.is_empty()
+                    && k.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+                    && !v.is_empty()
+                    && !v.contains(char::is_whitespace)
+            })
+        })
+        .collect();
+    if !args.iter().any(|a| a.starts_with("RUST_VERSION=")) {
+        let toolchain =
+            std::fs::read_to_string(source.join("rust-toolchain.toml")).unwrap_or_default();
+        if let Some(v) = toolchain
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("channel = \""))
+            .and_then(|v| v.strip_suffix('"'))
+        {
+            args.push(format!("RUST_VERSION={v}"));
+        }
+    }
+    args
 }
 fn expand_home(s: &str) -> PathBuf {
     match (s.strip_prefix("~/"), std::env::var_os("HOME")) {
@@ -2108,18 +2218,10 @@ fn socket(s: &str) -> std::result::Result<String, String> {
         .map_err(|_| "an IP address and port, like 127.0.0.1:3000".into())
 }
 fn digest(s: &str) -> std::result::Result<String, String> {
-    let ok = s.rsplit_once("@sha256:").is_some_and(|(name, hash)| {
-        !name.is_empty()
-            && !name.contains('@')
-            && hash.len() == 64
-            && hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    });
-    if ok {
+    if crate::config::pinned_image(s) {
         Ok(s.to_string())
     } else {
-        Err("name@sha256: followed by 64 lower-case hex characters".into())
+        Err("sha256: or name@sha256: followed by 64 lower-case hex characters".into())
     }
 }
 fn size(s: &str) -> std::result::Result<u64, String> {

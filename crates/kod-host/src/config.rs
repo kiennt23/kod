@@ -180,3 +180,17 @@ pub fn summary(c: &FsConfig) -> Vec<String> {
         ),
     ]
 }
+
+/// A sandbox image that cannot change underneath kod: a pushed `name@sha256:<digest>`, or a
+/// local image id `sha256:<id>` (the content hash docker gives an image it built here).
+pub fn pinned_image(value: &str) -> bool {
+    let hex = |h: &str| {
+        h.len() == 64
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    match value.rsplit_once("@sha256:") {
+        Some((name, hash)) => !name.is_empty() && !name.contains('@') && hex(hash),
+        None => value.strip_prefix("sha256:").is_some_and(hex),
+    }
+}
