@@ -160,7 +160,7 @@ fn advancing_a_link_keeps_old_pins_readable_and_makes_them_stale() {
     assert_eq!(a.current("design").unwrap(), "design-v4");
     // The admitted v3 stays readable, byte for byte; it is no longer current.
     assert_eq!(a.read(&pins["design"]).unwrap().text, "v3 text");
-    let stale = kod_gates::check_pins(&["design-v3".into()], &["design".into()], &a);
+    let stale = kod_gates::check_pins(&["design-v3".into()], &["design".into()], &[], &a);
     assert!(stale.is_err());
     // A removed link fails closed.
     manifest(dir.path(), vec![entry("other", "other-v1", "v3 text")]);

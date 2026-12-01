@@ -70,14 +70,15 @@ shared_paths: [Cargo.toml, Cargo.lock, docs/**]
 | Aggregate `root` or `repository` changed, or a command, event, entity, value object or repository removed from it | breaking | its context |
 | Service `name`, `does` or `uses` changed | breaking | its context |
 | New invariant on an existing aggregate, or an invariant's `rule` changed or removed | breaking | its context |
-| Event gains or loses a context in `crosses` | breaking | its context and the added or removed one |
+| Event gains a context in `crosses`, or gains or loses `replaced_by` | compatible | none |
+| A published event (non-empty `crosses`) removed or losing a context in `crosses` | **refused**, unless the old event has `replaced_by` and the same version changes each dropped consumer's model or the map; then breaking | its context and the dropped consumers |
 | Any entry removed | breaking | its context |
 | Context `paths` or `subdomain` changed, or a context removed | breaking | that context |
 | Context `owner` changed | compatible | none |
 | Relationship added, removed or its `kind` changed | breaking | the two contexts it joins |
 | `shared_paths` changed | breaking | every context |
 
-A diff is compatible when it has no breaking change. The `kod-domain` binary prints the report as JSON; `diff` exits non-zero on a breaking diff so CI can label it.
+A diff is compatible when it has no breaking change, and approvable when it has no refused change. The `kod-domain` binary prints the report as JSON; `diff` exits 2 on a breaking diff and 3 on a refused one, so CI can label or fail it.
 
 ## Decisions
 
@@ -90,6 +91,8 @@ A diff is compatible when it has no breaking change. The `kod-domain` binary pri
 | D5 | Ticket kind comes from labels: `kod:domain` and `kod:bootstrap`, next to the trigger label. Kind sets the allowed paths (`docs/domain/**`, `docs/**`) enforced in `protected-paths`, and selects the skills. | Labels are already how the dispatcher is triggered; no new tracker field. |
 | D6 | Advisory checks are status checks posted as `neutral` on failure, not in the required set, with a config switch to make them required later. | Spec: advisory until the false-positive rate is known. |
 | D7 | `context-boundaries` starts with Rust `use`/path parsing by text (crate and module names mapped to context `paths`), TypeScript import paths next. | No compiler dependency on trusted hosts. |
+| D9 | (10c) `compatible_with` maps each older revision to the contexts it is *not* acceptable for, the union of the breaking contexts of every diff since it. A model whose own context broke keeps no older revision. Work that names no context accepts none. Refresh needs nothing new: activation invalidates every open head, gates re-run `inputs-current` with the acceptable set, and the status snapshot carries it per link. | One record serves every ticket; per-ticket staleness falls out of the ticket's contexts. A consumer's work pins only its own model and the map, so a change in A's model must never break B on its own; D10 makes that true. |
+| D10 | Published events are versioned, never broken in place (Steven, 2026-12-01). `diff::compare` reports `refused` changes: removing or dropping a consumer from a published event, unless it is deprecated (`replaced_by`) and the version also changes the dropped consumer's model or the map. Adding a consumer is compatible. Enforced by `snapshot stage` (no approval or `--breaking` overrides it); the domain-ticket gate in 10d and product CI (`kod-domain diff`, exit 3) give the same answer earlier. | Closes the cross-context staleness gap of D9 and keeps published language stable for consumers; internal events can still break their own context. |
 | D8 | `init` stages its first document as `scope`, not `design` (done in this PR). The design is the G3 bootstrap's output. A host that already activated a `design` starter keeps working (links are names); that starter stays active until the G3 bootstrap's design is staged under the same link. | Requirements and domain come before design in the SDLC (G1 before G3). |
 
 ## Execution
@@ -99,7 +102,7 @@ A diff is compatible when it has no breaking change. The `kod-domain` binary pri
 | **10a** | `kod-domain` crate: formats, validator, diff, `kod-domain validate` and `diff` for owners and product-repo CI. | none | Unit tests for each validation rule and each row of the compatibility table; ordering-insensitive diff; a fixture repo validates. |
 | **10b** | Tracker `fields.bounded_context` (optional) and `Issue.contexts`; registry `domain: required|optional`; dispatcher adds `domain/<ctx>` + `domain/context-map` to the required set; unknown context refused with a comment; `snapshot stage` accepts `domain/` links and validates domain files with `kod-domain` before staging. | 10a | A ticket naming an unknown context is refused with the reason; a ticket naming `billing` pins both domain links; `domain: optional` repos without a model still admit. |
 | **10c** | `compatible_with` in the manifest, `--breaking` on stage, acceptable-revision lookup in `check_pins` and `kod-status`, context-scoped refresh. | 10b | A compatible model version stales nothing and `inputs-current` still passes; a breaking one stales PRs pinned to that context only. |
-| **10d** | `docs/domain/**` protected for code tickets; domain and bootstrap kinds with their allowed paths; domain skills (event storming, glossary, context mapping, aggregate design) in the runner prompt set; rework request on a missing term. | 10b | A domain ticket's PR touching code fails `protected-paths`; a code ticket's PR touching `docs/domain/` fails it. |
+| **10d** | `docs/domain/**` protected for code tickets; domain and bootstrap kinds with their allowed paths; domain skills (event storming, glossary, context mapping, aggregate design) in the runner prompt set; rework request on a missing term; a required `domain-contract` gate check that runs `kod_domain::diff::compare` on the PR's base and head `docs/domain/` (D10), so the agent sees a refused change before review. | 10b, 10c | A domain ticket's PR touching code fails `protected-paths`; a code ticket's PR touching `docs/domain/` fails it. |
 | **10e** | `context-scope`, `context-boundaries` (Rust), `domain-terms` as advisory checks in `kod-gates`. | 10a, 10b | Each check reports on a seeded bad PR and passes a clean one. |
 | **10f** | Init intent questions written into the scope note; the G1 bootstrap ticket (brief, subdomains, glossaries, storming) filed through the tracker; the G3 bootstrap ticket (design, relationships, aggregates) filed only once the G1 files are active; host stages `docs/brief.md` and `docs/domain/**` itself after a merge. | 10b, 10d | On a fixture repo, init's answers lead to a G1 bootstrap ticket whose admitted run is limited to `docs/` and holds no design; the G3 ticket is refused until the G1 files are active. |
 

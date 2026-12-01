@@ -118,6 +118,10 @@ enum Snapshot {
         /// The data class; defaults to the policy's only class.
         #[arg(long)]
         class: Option<String>,
+        /// Treat every domain change in this snapshot as breaking for every context, even one
+        /// the model diff finds compatible. Open work pinned to the old models goes stale.
+        #[arg(long)]
+        breaking: bool,
     },
     /// Publish a staged snapshot. The gate App is needed only when kod has open pull requests.
     Activate {
@@ -348,6 +352,7 @@ fn main() -> Result<()> {
             approval_ref,
             approved_by,
             class,
+            breaking,
         }) => {
             let config = kod_host::config::FsConfig::load_for_snapshot(&path)?;
             let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -360,6 +365,7 @@ fn main() -> Result<()> {
                     by: approved_by,
                     class,
                     at,
+                    breaking,
                 },
             )?;
             println!(

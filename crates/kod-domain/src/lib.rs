@@ -116,9 +116,14 @@ pub struct Aggregate {
 pub struct Event {
     /// `<context>.<EventName>`, where an aggregate of the context emits `EventName`.
     pub id: String,
-    /// Contexts that consume it: a contract with each of them.
+    /// Contexts that consume it: a contract with each of them. A published event (one that
+    /// crosses) never breaks a consumer in place: publish a new version and deprecate this one.
     #[serde(default)]
     pub crosses: Vec<String>,
+    /// Deprecated in favour of this newer event of the same context. Only a deprecated event
+    /// may later drop a consumer or be removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaced_by: Option<String>,
 }
 
 /// `docs/domain/<context>/model.yaml`.
@@ -510,6 +515,13 @@ fn check_model(model: &Model) -> Result<()> {
             "event {} is not emitted by any aggregate in {ctx}",
             event.id
         );
+        if let Some(next) = &event.replaced_by {
+            ensure!(
+                next != &event.id && model.events.iter().any(|e| &e.id == next),
+                "event {} is replaced by {next}, which is not another event of {ctx}",
+                event.id
+            );
+        }
         let mut consumers = BTreeSet::new();
         for consumer in &event.crosses {
             ensure!(

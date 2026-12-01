@@ -2,6 +2,12 @@
 //! are compatible, and any change that can invalidate existing code or work is breaking for the
 //! contexts it touches. An approver may escalate a compatible version to breaking elsewhere;
 //! nothing here or downstream can turn a breaking change into a compatible one.
+//!
+//! Some changes are refused outright: a published event (one that crosses into another
+//! context) never breaks a consumer in place. It is versioned instead: a new event is added and
+//! the old one names it in `replaced_by`. Only a deprecated event may then drop a consumer or be
+//! removed, and only in a version that also changes that consumer's model or the context map,
+//! so the consumer's own pinned documents change and its open work goes stale.
 use crate::{Aggregate, Domain, Event, Model, Term, pair};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,9 +47,18 @@ pub struct Change {
     pub contexts: BTreeSet<String>,
 }
 
+/// A change no approval can accept.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Refusal {
+    pub id: String,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
     pub compatible: bool,
+    /// Changes the new version may not make; a version with any is not approvable.
+    pub refused: Vec<Refusal>,
     /// Union of the breaking changes' contexts.
     pub breaking_contexts: BTreeSet<String>,
     pub changes: Vec<Change>,
@@ -73,6 +88,8 @@ pub fn compare(old: &Domain, new: &Domain) -> Report {
     }
     let mut changes = out.0;
     changes.sort();
+    let mut refused = out.1;
+    refused.sort();
     let breaking_contexts: BTreeSet<String> = changes
         .iter()
         .filter(|c| c.breaking)
@@ -80,13 +97,14 @@ pub fn compare(old: &Domain, new: &Domain) -> Report {
         .collect();
     Report {
         compatible: changes.iter().all(|c| !c.breaking),
+        refused,
         breaking_contexts,
         changes,
     }
 }
 
 #[derive(Default)]
-struct Out(Vec<Change>);
+struct Out(Vec<Change>, Vec<Refusal>);
 
 impl Out {
     /// `breaking` is the set of contexts it stales, or `None` when compatible.
@@ -105,6 +123,15 @@ impl Out {
             detail,
             breaking: breaking.is_some(),
             contexts: breaking.unwrap_or_default(),
+        });
+    }
+}
+
+impl Out {
+    fn refuse(&mut self, id: &str, reason: String) {
+        self.1.push(Refusal {
+            id: id.into(),
+            reason,
         });
     }
 }
@@ -163,7 +190,11 @@ fn contexts(out: &mut Out, old: &Domain, new: &Domain) {
         }
         terms(out, id, before, after);
         aggregates(out, id, before, after);
-        events(out, id, before, after);
+        // A consumer's own documents change when its model or the context map does.
+        let carried = |consumer: &str| {
+            old.map != new.map || old.models.get(consumer) != new.models.get(consumer)
+        };
+        events(out, id, before, after, &carried);
         services(out, id, before, after);
     }
     for id in new.models.keys().filter(|id| !old.models.contains_key(*id)) {
@@ -353,9 +384,39 @@ fn aggregates(out: &mut Out, ctx: &str, before: &Model, after: &Model) {
     }
 }
 
-fn events(out: &mut Out, ctx: &str, before: &Model, after: &Model) {
+fn events(out: &mut Out, ctx: &str, before: &Model, after: &Model, carried: &dyn Fn(&str) -> bool) {
+    // Dropping `gone` consumers of `e` is allowed only once `e` is deprecated, and only for a
+    // consumer whose own pinned documents change in this version.
+    let dropped = |out: &mut Out, e: &Event, gone: &BTreeSet<&str>| {
+        if gone.is_empty() {
+            return;
+        }
+        if e.replaced_by.is_none() {
+            out.refuse(
+                &e.id,
+                format!(
+                    "event {} is consumed by {:?}: add a new event version and deprecate this one \
+                     with replaced_by, instead of breaking it in place",
+                    e.id,
+                    gone.iter().collect::<Vec<_>>()
+                ),
+            );
+            return;
+        }
+        for consumer in gone.iter().filter(|c| !carried(c)) {
+            out.refuse(
+                &e.id,
+                format!(
+                    "deprecated event {} drops consumer {consumer}: change {consumer}'s model or \
+                     the context map in the same version, so {consumer}'s open work goes stale",
+                    e.id
+                ),
+            );
+        }
+    };
     let (removed, added, both) = by_id(&before.events, &after.events, |e: &Event| &e.id);
     for e in removed {
+        dropped(out, e, &set(&e.crosses));
         let mut stale = one(ctx).unwrap_or_default();
         stale.extend(e.crosses.iter().cloned());
         out.push(
@@ -371,21 +432,41 @@ fn events(out: &mut Out, ctx: &str, before: &Model, after: &Model) {
     }
     for (b, a) in both {
         let (before, after) = (set(&b.crosses), set(&a.crosses));
-        if before != after {
-            let mut stale = one(ctx).unwrap_or_default();
-            stale.extend(before.symmetric_difference(&after).map(|c| c.to_string()));
-            out.push(
-                Entry::Event,
-                &a.id,
-                Action::Changed,
-                format!(
-                    "consumers {:?} -> {:?}",
-                    before.iter().collect::<Vec<_>>(),
-                    after.iter().collect::<Vec<_>>()
-                ),
-                Some(stale),
-            );
+        let gone: BTreeSet<&str> = before.difference(&after).copied().collect();
+        let new: Vec<_> = after.difference(&before).collect();
+        dropped(out, b, &gone);
+        let mut compatible = Vec::new();
+        if !new.is_empty() {
+            compatible.push(format!("new consumers: {new:?}"));
         }
+        if b.replaced_by != a.replaced_by {
+            compatible.push(match &a.replaced_by {
+                Some(next) => format!("deprecated, replaced by {next}"),
+                None => "no longer deprecated".into(),
+            });
+        }
+        if gone.is_empty() {
+            if !compatible.is_empty() {
+                out.push(
+                    Entry::Event,
+                    &a.id,
+                    Action::Changed,
+                    compatible.join("; "),
+                    None,
+                );
+            }
+            continue;
+        }
+        let mut stale = one(ctx).unwrap_or_default();
+        stale.extend(gone.iter().map(|c| c.to_string()));
+        let detail = std::iter::once(format!(
+            "consumers removed: {:?}",
+            gone.iter().collect::<Vec<_>>()
+        ))
+        .chain(compatible)
+        .collect::<Vec<_>>()
+        .join("; ");
+        out.push(Entry::Event, &a.id, Action::Changed, detail, Some(stale));
     }
 }
 

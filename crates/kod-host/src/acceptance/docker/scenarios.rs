@@ -588,8 +588,8 @@ pub fn approval_refresh(c: &Ctx) -> Result<Checks> {
     k.push((
         "required-link-advanced-and-old-pin-stale",
         kod_gates::Artifacts::current(&artifacts, "design").is_ok_and(|r| r == "design-v2")
-            && kod_gates::check_pins(&["design-v1".into()], &design, &artifacts).is_err()
-            && kod_gates::check_pins(&["design-v2".into()], &design, &artifacts).is_ok(),
+            && kod_gates::check_pins(&["design-v1".into()], &design, &[], &artifacts).is_err()
+            && kod_gates::check_pins(&["design-v2".into()], &design, &[], &artifacts).is_ok(),
     ));
     // Old revision immutability: the earlier reader picks up v2 and still serves v1's original
     // bytes, and a manifest that reuses the v1 revision id for other content is refused.
@@ -906,7 +906,7 @@ mod tests {
         advance_design(&mut m, "v2").unwrap();
         assert_eq!(m["artifacts"].as_array().unwrap().len(), 2);
         let (stub, design) = (Stub(m), ["design".to_owned()]);
-        assert!(kod_gates::check_pins(&["design-v1".into()], &design, &stub).is_err());
-        assert!(kod_gates::check_pins(&["design-v2".into()], &design, &stub).is_ok());
+        assert!(kod_gates::check_pins(&["design-v1".into()], &design, &[], &stub).is_err());
+        assert!(kod_gates::check_pins(&["design-v2".into()], &design, &[], &stub).is_ok());
     }
 }

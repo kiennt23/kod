@@ -440,6 +440,7 @@ fn approval(reference: &str) -> kod_host::snapshot::Approval {
         by: None,
         class: None,
         at: "2026-11-29T00:00:00Z".into(),
+        breaking: false,
     }
 }
 
@@ -635,4 +636,210 @@ fn stage_refuses_domain_documents_that_are_not_one_valid_model() {
             .parse::<kod_host::snapshot::Doc>()
             .is_ok()
     );
+}
+
+const MAP2: &str = "version: 1\ncontexts:\n  - id: billing\n    subdomain: core\n    owner: kiennt23\n  - id: notify\n    subdomain: generic\n    owner: kiennt23\n";
+const NOTIFY: &str = "version: 1\ncontext: notify\nsubdomain: generic\npaths: [\"crates/notify/**\"]\nterms:\n  - id: notify.alert\n    term: Alert\n    means: A message to a person.\n";
+
+/// Stages `files` (with `breaking` as given), activates them, and returns the registry.
+fn approve(
+    w: &World,
+    out: &str,
+    files: &[(&str, &str, &str)],
+    breaking: bool,
+) -> kod_host::artifacts::Artifacts {
+    let mut a = approval(out);
+    a.breaking = breaking;
+    let manifest =
+        kod_host::snapshot::stage(&w.config, &w.root.join(out), &domain_docs(w, files), &a)
+            .unwrap();
+    records::activate_with(&w.config, &manifest, &|| Ok(vec![])).unwrap();
+    kod_host::artifacts::Artifacts::new(
+        w.config.paths.approval_manifest.clone(),
+        &w.config.paths.policy_dir,
+    )
+    .unwrap()
+}
+
+fn domain_pins(a: &kod_host::artifacts::Artifacts, context: &str) -> Vec<String> {
+    let links = [format!("domain/{context}"), "domain/context-map".into()];
+    a.pins(&links).unwrap().0.into_values().collect()
+}
+
+fn current(pins: &[String], context: &str, a: &kod_host::artifacts::Artifacts) -> bool {
+    kod_gates::check_pins(
+        pins,
+        &[format!("domain/{context}"), "domain/context-map".into()],
+        &[context.into()],
+        a,
+    )
+    .is_ok()
+}
+
+#[test]
+fn a_compatible_model_version_stales_nothing_and_a_breaking_one_only_its_context() {
+    let w = world();
+    let a = approve(
+        &w,
+        "v1",
+        &[
+            ("domain/context-map", "map.yaml", MAP2),
+            ("domain/billing", "billing.yaml", BILLING),
+            ("domain/notify", "notify.yaml", NOTIFY),
+        ],
+        false,
+    );
+    let (billing_v1, notify_v1) = (domain_pins(&a, "billing"), domain_pins(&a, "notify"));
+
+    // A new term is compatible: work pinned to the old billing model is still current.
+    let added =
+        format!("{BILLING}  - id: billing.refund\n    term: Refund\n    means: Money returned.\n");
+    let a = approve(
+        &w,
+        "v2",
+        &[("domain/billing", "billing.yaml", &added)],
+        false,
+    );
+    assert!(current(&billing_v1, "billing", &a));
+    assert!(current(&domain_pins(&a, "billing"), "billing", &a));
+    // Pinning both the old and the new revision is not one input.
+    let mut both = billing_v1.clone();
+    both.extend(domain_pins(&a, "billing"));
+    both.sort();
+    both.dedup();
+    assert!(!current(&both, "billing", &a));
+
+    // A changed meaning breaks billing: every older billing pin is stale, notify is untouched.
+    let changed = added.replace("A request for payment.", "A bill sent monthly.");
+    let a = approve(
+        &w,
+        "v3",
+        &[("domain/billing", "billing.yaml", &changed)],
+        false,
+    );
+    assert!(!current(&billing_v1, "billing", &a));
+    assert!(current(&notify_v1, "notify", &a));
+    let billing_v3 = domain_pins(&a, "billing");
+    assert!(current(&billing_v3, "billing", &a));
+
+    // A new relationship is breaking for its two ends only, through the context map.
+    let map = format!(
+        "{MAP2}relationships:\n  - upstream: billing\n    downstream: notify\n    kind: customer-supplier\n"
+    );
+    let a = approve(&w, "v4", &[("domain/context-map", "map.yaml", &map)], false);
+    assert!(!current(&billing_v3, "billing", &a));
+    assert!(!current(&notify_v1, "notify", &a));
+
+    // An owner change is compatible for everyone, and older map revisions stay acceptable for
+    // contexts no change between them broke.
+    let notify_v4 = domain_pins(&a, "notify");
+    let a = approve(
+        &w,
+        "v5",
+        &[(
+            "domain/context-map",
+            "map.yaml",
+            &map.replacen(
+                "owner: kiennt23\n  - id: notify",
+                "owner: someone-else\n  - id: notify",
+                1,
+            ),
+        )],
+        false,
+    );
+    assert!(current(&notify_v4, "notify", &a));
+    assert!(!current(&notify_v1, "notify", &a));
+    // Work that names no context accepts no older domain revision.
+    assert!(
+        kod_gates::check_pins(
+            &notify_v4,
+            &["domain/notify".into(), "domain/context-map".into()],
+            &[],
+            &a
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn breaking_escalates_a_compatible_model_change() {
+    let w = world();
+    let files = [
+        ("domain/context-map", "map.yaml", MAP2),
+        ("domain/billing", "billing.yaml", BILLING),
+        ("domain/notify", "notify.yaml", NOTIFY),
+    ];
+    let a = approve(&w, "v1", &files, false);
+    let notify_v1 = domain_pins(&a, "notify");
+    let added = format!(
+        "{NOTIFY}  - id: notify.digest\n    term: Digest\n    means: Alerts in one message.\n"
+    );
+    let a = approve(&w, "v2", &[("domain/notify", "notify.yaml", &added)], true);
+    assert!(!current(&notify_v1, "notify", &a));
+    let staged: Value =
+        serde_json::from_slice(&std::fs::read(w.root.join("v2/manifest.json")).unwrap()).unwrap();
+    assert!(
+        staged["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a.get("compatible_with").is_none())
+    );
+}
+
+#[test]
+fn a_compatible_record_on_a_plain_document_or_naming_its_own_revision_is_refused() {
+    let w = world();
+    let dir = w.root.join("bad");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    put(&dir, "design-v4.txt", "v4 text");
+    let artifacts = kod_host::artifacts::Artifacts::new(
+        w.config.paths.approval_manifest.clone(),
+        &w.config.paths.policy_dir,
+    )
+    .unwrap();
+    for record in [json!({"design-v3": []}), json!({"design-v4": []})] {
+        let mut e = entry("design", "design-v4", "v4 text");
+        e["compatible_with"] = record;
+        put(
+            &dir,
+            "manifest.json",
+            &json!({"version": 1, "artifacts": [e]}).to_string(),
+        );
+        assert!(artifacts.validate(&dir.join("manifest.json")).is_err());
+    }
+}
+
+#[test]
+fn stage_refuses_breaking_a_published_event_even_with_breaking() {
+    let w = world();
+    let map = format!(
+        "{MAP2}relationships:\n  - upstream: billing\n    downstream: notify\n    kind: customer-supplier\n"
+    );
+    let billing = format!(
+        "{BILLING}aggregates:\n  - id: billing.invoice\n    root: Invoice\n    events: [InvoiceIssued]\nevents:\n  - id: billing.InvoiceIssued\n    crosses: [notify]\n"
+    );
+    approve(
+        &w,
+        "v1",
+        &[
+            ("domain/context-map", "map.yaml", &map),
+            ("domain/billing", "billing.yaml", &billing),
+            ("domain/notify", "notify.yaml", NOTIFY),
+        ],
+        false,
+    );
+    let dropped = billing.replace("    crosses: [notify]\n", "");
+    for breaking in [false, true] {
+        let mut a = approval("v2");
+        a.breaking = breaking;
+        let out = w.root.join(format!("v2-{breaking}"));
+        let docs = domain_docs(&w, &[("domain/billing", "billing.yaml", &dropped)]);
+        let err = kod_host::snapshot::stage(&w.config, &out, &docs, &a).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("add a new event version"),
+            "{err:#}"
+        );
+    }
 }

@@ -401,6 +401,7 @@ fn additions_are_compatible() {
         b.events.push(Event {
             id: "billing.InvoiceResent".into(),
             crosses: vec![],
+            replaced_by: None,
         });
         d.map.contexts.push(kod_domain::MapContext {
             id: "audit".into(),
@@ -483,6 +484,7 @@ fn removals_are_breaking() {
     );
     assert!(only(&report).breaking);
 
+    // A published event can't just be removed: that is refused, not merely breaking.
     let report = compare(
         &base(),
         &edited(|d| {
@@ -490,6 +492,7 @@ fn removals_are_breaking() {
         }),
     );
     assert_eq!(report.breaking_contexts, set(&["billing", "notifications"]));
+    assert_eq!(report.refused[0].id, "billing.InvoiceIssued");
 }
 
 #[test]
@@ -531,7 +534,7 @@ fn a_new_or_changed_invariant_on_an_existing_aggregate_is_breaking() {
 }
 
 #[test]
-fn a_new_consumer_of_an_existing_event_is_breaking_for_both_ends() {
+fn a_new_consumer_of_an_existing_event_is_compatible_and_its_relationship_breaking() {
     let new = edited(|d| {
         d.map.relationships.push(kod_domain::Relationship {
             upstream: "billing".into(),
@@ -546,8 +549,10 @@ fn a_new_consumer_of_an_existing_event_is_breaking_for_both_ends() {
         .iter()
         .find(|c| c.entry == Entry::Event)
         .unwrap();
-    assert_eq!(event.contexts, set(&["billing", "reporting"]));
+    assert!(!event.breaking, "{event:?}");
+    // The new relationship in the map is what stales the two ends.
     assert_eq!(report.breaking_contexts, set(&["billing", "reporting"]));
+    assert!(report.refused.is_empty());
     assert!(!report.breaking_contexts.contains("notifications"));
 }
 
@@ -785,4 +790,104 @@ fn tactical_additions_are_compatible_and_removals_or_renames_breaking() {
     let report = compare(&without, &base());
     assert!(report.compatible);
     assert_eq!(only(&report).detail, "new repository Invoices");
+}
+
+/// billing.InvoiceIssued gets a second version, and the first one names it.
+fn versioned(d: &mut Domain) {
+    let b = billing(d);
+    b.aggregates[0].events.push("InvoiceIssuedV2".into());
+    b.events.push(Event {
+        id: "billing.InvoiceIssuedV2".into(),
+        crosses: vec!["notifications".into()],
+        replaced_by: None,
+    });
+    b.events[0].replaced_by = Some("billing.InvoiceIssuedV2".into());
+}
+
+#[test]
+fn a_published_event_is_versioned_not_broken_in_place() {
+    // Dropping a consumer of a live event is refused, whatever else changes.
+    let report = compare(
+        &base(),
+        &edited(|d| {
+            billing(d).events[0].crosses.clear();
+            d.models.get_mut("notifications").unwrap().terms[0].example = Some("x".into());
+        }),
+    );
+    assert_eq!(report.refused.len(), 1, "{report:#?}");
+    assert!(report.refused[0].reason.contains("new event version"));
+
+    // A new version with the old one deprecated is compatible.
+    let v2 = edited(versioned);
+    let report = compare(&base(), &v2);
+    assert!(
+        report.compatible && report.refused.is_empty(),
+        "{report:#?}"
+    );
+
+    // Later, the deprecated event may go, but only together with a change to the consumer's
+    // own model or the map, so the consumer's open work goes stale with it.
+    let gone = |touch: bool| {
+        let mut d = v2.clone();
+        let b = billing(&mut d);
+        b.events.retain(|e| e.id != "billing.InvoiceIssued");
+        b.aggregates[0].events.retain(|e| e != "InvoiceIssued");
+        if touch {
+            d.models.get_mut("notifications").unwrap().terms[0].example =
+                Some("Notice for INV-2026-0042".into());
+        }
+        d
+    };
+    let report = compare(&v2, &gone(false));
+    assert!(
+        report.refused[0]
+            .reason
+            .contains("change notifications's model")
+    );
+    let report = compare(&v2, &gone(true));
+    assert!(report.refused.is_empty(), "{report:#?}");
+    assert_eq!(report.breaking_contexts, set(&["billing", "notifications"]));
+}
+
+#[test]
+fn replaced_by_names_another_event_of_the_same_context() {
+    refused(
+        (
+            "billing/model.yaml",
+            "    crosses: [notifications]",
+            "    crosses: [notifications]\n    replaced_by: billing.InvoiceVoided",
+        ),
+        "not another event of billing",
+    );
+    refused(
+        (
+            "billing/model.yaml",
+            "    crosses: [notifications]",
+            "    crosses: [notifications]\n    replaced_by: billing.InvoiceIssued",
+        ),
+        "not another event of billing",
+    );
+}
+
+#[test]
+fn the_cli_exits_3_on_a_refused_change() {
+    let bin = env!("CARGO_BIN_EXE_kod-domain");
+    let (old, new) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(old.path(), &base_files());
+    let files = with(("billing/model.yaml", "    crosses: [notifications]\n", ""));
+    let files: Vec<_> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    write(new.path(), &files);
+    let out = std::process::Command::new(bin)
+        .args([
+            "diff".as_ref(),
+            old.path().as_os_str(),
+            new.path().as_os_str(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("refused: billing.InvoiceIssued"));
 }

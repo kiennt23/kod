@@ -15,6 +15,10 @@ pub struct Artifact {
     pub approved: Option<String>,
     pub draft: Option<String>,
     pub in_review: bool,
+    /// Older approved revisions still acceptable for this story's contexts (domain models
+    /// whose newer versions are compatible for them), filled by the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compatible: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -90,6 +94,14 @@ impl kod_gates::Artifacts for Snapshot {
             .find(|a| a.link == link)
             .and_then(|a| a.approved.clone())
             .context("unknown approved artifact")
+    }
+    fn compatible(&self, link: &str, _contexts: &[String]) -> Result<BTreeSet<String>> {
+        Ok(self
+            .artifacts
+            .iter()
+            .filter(|a| a.link == link)
+            .flat_map(|a| a.compatible.iter().cloned())
+            .collect())
     }
 }
 

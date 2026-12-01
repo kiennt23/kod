@@ -172,6 +172,8 @@ aggregates:
 events:
   - id: billing.InvoiceIssued
     crosses: [notifications]    # a contract with these contexts
+  # A published event is never broken in place. To change one, add a new version
+  # (billing.InvoiceIssuedV2) and mark this one `replaced_by: billing.InvoiceIssuedV2`.
 services:
   - id: billing.pricing
     name: PricingService
@@ -210,8 +212,14 @@ Both bootstrap tickets are their own kind: admitted with only the scope note (th
 | A new term, aggregate, event, service, entity, value object or repository, or a context with no relationships yet | Compatible | Nothing goes stale. The manifest records the new revision as compatible with the old one |
 | Any change to an existing entry's meaning, name, paths or relationships | Breaking | The usual staleness: open PRs pinned to the old revision go back to draft, queued tickets go back to ready, linked docs are flagged |
 | A removed entry | Breaking | As above |
-| A new invariant on an existing aggregate, or a new consumer of an existing event | Breaking | As above. It adds a rule that existing code may break |
+| A new consumer of an existing event, or an event marked `replaced_by` a newer version | Compatible | Nothing goes stale |
+| A new invariant on an existing aggregate | Breaking | As above. It adds a rule that existing code may break |
+| A published event (one that `crosses` into another context) removed or losing a consumer | **Refused** unless the event is already deprecated (`replaced_by`) and the same version changes each dropped consumer's model or the context map | No approval, `--breaking` included, accepts it. The fix is a new event version; the old one is deprecated, then removed once its consumers have moved |
 | A changed relationship in the context map | Breaking for the two contexts it joins | Only work pinned to those contexts goes stale |
+
+The refusal is what keeps staleness honest across contexts: a consumer's work pins only its own model and the context map, so a change to another context's model can only reach it through one of those. Events internal to a context may still change in breaking ways; that stales the context's own work only.
+
+The rule lives in `kod-domain` and runs at three points. Snapshot approval (`kod-host snapshot stage`) is the enforcement point, since nothing is pinned without it, so a hand edit merged past CI still can't become an approved input. Before that, the gate on a domain ticket's PR runs it so the agent sees the refusal and corrects its draft before a person reviews it, and the product repo's CI runs `kod-domain diff` (exit 3) for people editing by hand.
 
 The comparison is deterministic: a program decides, not the agent and not the approver. The approver can mark a compatible version breaking (a definition reworded in a way that matters) but can't mark a breaking one compatible. `inputs-current` accepts a pinned revision when every newer approved revision of that artifact is compatible with it, so the evidence on an existing PR stays valid without a re-run.
 
