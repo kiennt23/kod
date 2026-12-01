@@ -13,8 +13,9 @@ struct Cli {
 enum Command {
     /// Checks a domain directory (a repo's docs/domain). Exits non-zero on the first fault.
     Validate { dir: PathBuf },
-    /// Compares two domain directories entry by entry and prints the report as JSON. Exits 2
-    /// when the new version is breaking, 0 when it is compatible.
+    /// Compares two domain directories entry by entry and prints the report as JSON. Exits 3
+    /// when the new version makes a refused change (a published event broken in place), 2 when
+    /// it is breaking, 0 when it is compatible.
     Diff { old: PathBuf, new: PathBuf },
 }
 
@@ -35,7 +36,12 @@ fn execute(cli: Cli) -> Result<ExitCode> {
             let mut out = std::io::stdout().lock();
             serde_json::to_writer_pretty(&mut out, &report)?;
             writeln!(out)?;
-            Ok(if report.compatible {
+            for r in &report.refused {
+                eprintln!("refused: {}: {}", r.id, r.reason);
+            }
+            Ok(if !report.refused.is_empty() {
+                ExitCode::from(3)
+            } else if report.compatible {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::from(2)

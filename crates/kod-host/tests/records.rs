@@ -810,3 +810,36 @@ fn a_compatible_record_on_a_plain_document_or_naming_its_own_revision_is_refused
         assert!(artifacts.validate(&dir.join("manifest.json")).is_err());
     }
 }
+
+#[test]
+fn stage_refuses_breaking_a_published_event_even_with_breaking() {
+    let w = world();
+    let map = format!(
+        "{MAP2}relationships:\n  - upstream: billing\n    downstream: notify\n    kind: customer-supplier\n"
+    );
+    let billing = format!(
+        "{BILLING}aggregates:\n  - id: billing.invoice\n    root: Invoice\n    events: [InvoiceIssued]\nevents:\n  - id: billing.InvoiceIssued\n    crosses: [notify]\n"
+    );
+    approve(
+        &w,
+        "v1",
+        &[
+            ("domain/context-map", "map.yaml", &map),
+            ("domain/billing", "billing.yaml", &billing),
+            ("domain/notify", "notify.yaml", NOTIFY),
+        ],
+        false,
+    );
+    let dropped = billing.replace("    crosses: [notify]\n", "");
+    for breaking in [false, true] {
+        let mut a = approval("v2");
+        a.breaking = breaking;
+        let out = w.root.join(format!("v2-{breaking}"));
+        let docs = domain_docs(&w, &[("domain/billing", "billing.yaml", &dropped)]);
+        let err = kod_host::snapshot::stage(&w.config, &out, &docs, &a).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("add a new event version"),
+            "{err:#}"
+        );
+    }
+}

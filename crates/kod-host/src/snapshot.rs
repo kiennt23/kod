@@ -172,15 +172,29 @@ pub fn stage(config: &FsConfig, out: &Path, docs: &[Doc], approval: &Approval) -
         let bytes = crate::config::read_private(&root.join(&kept.path))?;
         staged.push((kept, bytes));
     }
-    let new_domain = check_domain(&staged)?;
-    if let (Some(new_domain), false) = (new_domain, approval.breaking) {
+    if let Some(new_domain) = check_domain(&staged)? {
         let mut old = Vec::new();
         for a in current.iter().filter(|a| a.link.starts_with("domain/")) {
             old.push((a.clone(), crate::config::read_private(&root.join(&a.path))?));
         }
         // An active set that no longer forms a domain can't be compared: nothing is compatible.
         if let Ok(Some(old_domain)) = check_domain(&old) {
-            record_compatibility(&mut staged, &current, &old_domain, &new_domain);
+            let report = kod_domain::diff::compare(&old_domain, &new_domain);
+            // No approval, `--breaking` included, accepts a refused change.
+            if !report.refused.is_empty() {
+                bail!(
+                    "the domain model makes changes no approval can accept:\n{}",
+                    report
+                        .refused
+                        .iter()
+                        .map(|r| format!("- {}", r.reason))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+            }
+            if !approval.breaking {
+                record_compatibility(&mut staged, &current, &report.breaking_contexts);
+            }
         }
     }
     for (artifact, bytes) in &staged {
@@ -209,10 +223,8 @@ pub fn stage(config: &FsConfig, out: &Path, docs: &[Doc], approval: &Approval) -
 fn record_compatibility(
     staged: &mut [(Artifact, Vec<u8>)],
     active: &[Artifact],
-    old: &kod_domain::Domain,
-    new: &kod_domain::Domain,
+    broken: &std::collections::BTreeSet<String>,
 ) {
-    let broken = kod_domain::diff::compare(old, new).breaking_contexts;
     for (artifact, _) in staged.iter_mut() {
         let Some(rest) = artifact.link.strip_prefix("domain/") else {
             continue;
