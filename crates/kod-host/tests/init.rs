@@ -749,7 +749,8 @@ fn repo_add_approves_and_activates_a_starter_scope_note_on_a_new_host() {
     quick_setup(&target);
     let (api, seen) = github();
     let pem = base.parent().unwrap().join("downloads/app.pem");
-    // ... then "add the first one now?", the starter path, and "do you approve it?".
+    // ... then "add the first one now?" (quick setup takes the starter path), the four intent
+    // questions, "do you approve it?" and "file the bootstrap tickets?".
     let (result, out) = repo_add(
         &target,
         &api,
@@ -762,6 +763,10 @@ fn repo_add_approves_and_activates_a_starter_scope_note_on_a_new_host() {
             "kiennt23",
             "",
             "",
+            "A shop's order desk, used by its staff.",
+            "Take phone orders.",
+            "-",
+            "Rust only.",
             "",
             "",
         ],
@@ -771,6 +776,20 @@ fn repo_add_approves_and_activates_a_starter_scope_note_on_a_new_host() {
     assert!(out.contains("configuration valid"), "{out}");
     let scope = fs::read_to_string(base.join("scope.md")).unwrap();
     assert!(scope.starts_with("# acme/app: scope for kod"), "{scope}");
+    assert!(
+        scope.contains("## What it is for\n\nA shop's order desk, used by its staff.\n"),
+        "{scope}"
+    );
+    assert!(
+        scope.contains("## Off-limits\n\nNot stated yet.\n"),
+        "{scope}"
+    );
+    assert!(scope.contains("## Constraints\n\nRust only.\n"), "{scope}");
+    // The host files the bootstrap tickets once it runs; init only asks for them.
+    assert!(out.contains("kod files them in acme/app"), "{out}");
+    let state: Value =
+        serde_json::from_slice(&fs::read(base.join("audit.db.bootstrap.json")).unwrap()).unwrap();
+    assert_eq!(state["file_tickets"], true, "{state}");
     let active: Value =
         serde_json::from_slice(&fs::read(base.join("snapshots/manifest.json")).unwrap()).unwrap();
     let doc = &active["artifacts"][0];

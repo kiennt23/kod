@@ -315,7 +315,8 @@ fn gate_reporter(
     Ok((gates, audit, forge))
 }
 
-fn open_from(product: &kod_tool_gateway::github::GitHub) -> Result<Vec<Open>> {
+/// The open run pull requests' heads, read live from the product repository.
+pub fn open_from(product: &kod_tool_gateway::github::GitHub) -> Result<Vec<Open>> {
     product
         .open_pulls()?
         .into_iter()

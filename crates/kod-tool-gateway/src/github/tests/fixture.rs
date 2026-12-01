@@ -48,6 +48,11 @@ pub(super) struct Remote {
     pub before_blob: Option<Box<dyn FnOnce() + Send>>,
     pub pr_reply: Option<(u16, Value)>,
     pub fail_close: u32,
+    pub closed: Vec<Value>,
+    pub reviews: BTreeMap<u64, Value>,
+    pub files: BTreeMap<u64, Value>,
+    /// File text by `sha:path`.
+    pub contents: BTreeMap<String, String>,
 }
 impl Fixture {
     pub fn start() -> Self {

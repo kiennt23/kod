@@ -230,6 +230,36 @@ impl Tracker for FakeTracker {
         })
     }
 
+    fn create_ticket(&self, t: &crate::NewTicket) -> Result<String> {
+        let ready = self.mapping.target(State::Ready).to_owned();
+        let fields = [
+            (
+                self.mapping.requirement_id_field.clone(),
+                t.requirement_id.clone(),
+            ),
+            (self.mapping.risk_class_field.clone(), t.risk_class.clone()),
+        ]
+        .into();
+        let mut inner = self.lock();
+        inner.created += 1;
+        let key = format!("FILED-{}", inner.created);
+        inner.issues.insert(
+            key.clone(),
+            FakeIssue {
+                title: t.title.clone(),
+                body: t.body.clone(),
+                acceptance_criteria: t.acceptance_criteria.clone(),
+                reporter: "kod[bot]".into(),
+                workflow_state: ready,
+                fields,
+                approved_versions: t.approved_versions.clone(),
+                links: vec![],
+                labels: t.label().into_iter().map(String::from).collect(),
+            },
+        );
+        Ok(key)
+    }
+
     fn is_team_member(&self, user: &str) -> Result<bool> {
         Ok(self.lock().members.contains(user))
     }

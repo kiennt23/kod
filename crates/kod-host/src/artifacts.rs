@@ -203,6 +203,19 @@ impl Artifacts {
 }
 
 impl Artifacts {
+    /// The links of the active approved documents; none before the first snapshot.
+    pub fn active_links(&self) -> Result<BTreeSet<String>> {
+        if !self.manifest.exists() {
+            return Ok(BTreeSet::new());
+        }
+        Ok(self
+            .current_manifest()?
+            .artifacts
+            .into_iter()
+            .map(|a| a.link)
+            .collect())
+    }
+
     /// The bounded contexts the active approved context map lists. An error when the map is not
     /// approved or doesn't parse; admission then refuses tickets that name contexts.
     pub fn known_contexts(&self) -> Result<BTreeSet<String>> {

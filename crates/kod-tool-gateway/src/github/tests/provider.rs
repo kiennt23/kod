@@ -74,6 +74,7 @@ pub(super) async fn handler(State(state): State<Arc<Mutex<Remote>>>, request: Re
         }
         if path=="/repos/acme/app/pulls" {
             if method=="GET" {
+                if query.contains("state=closed") {return response(200,json!(s.closed));}
                 if s.hide_pr {return response(200,json!([]));}
                 let mut prs=s.prs.clone();
                 if s.foreign {for p in &mut prs {p["user"]["id"]=json!(9);}}
@@ -92,6 +93,20 @@ pub(super) async fn handler(State(state): State<Arc<Mutex<Remote>>>, request: Re
                     "user":{"id":4},"head":{"repo":{"id":1},"ref":branch,"sha":sha},"base":{"repo":{"id":1},"ref":body["base"]}});
                 s.prs.push(pr.clone()); return response(if s.lost_pr {503}else{201},pr);
             }
+        }
+        if let Some(rest)=path.strip_prefix("/repos/acme/app/pulls/").filter(|_|method=="GET") {
+            let (number,what)=rest.split_once('/').unwrap();let number:u64=number.parse().unwrap();
+            let map=if what=="reviews" {&s.reviews}else{&s.files};
+            if query.contains("page=2") {return response(200,json!([]));}
+            return response(200,map.get(&number).cloned().unwrap_or(json!([])));
+        }
+        if let Some(file)=path.strip_prefix("/repos/acme/app/contents/").filter(|_|method=="GET") {
+            let sha=query.split('&').find_map(|q|q.strip_prefix("ref=")).unwrap();
+            use base64::Engine;
+            return match s.contents.get(&format!("{sha}:{file}")) {
+                Some(text)=>response(200,json!({"type":"file","encoding":"base64","content":base64::engine::general_purpose::STANDARD.encode(text)})),
+                None=>response(404,json!({})),
+            };
         }
         if let Some(number)=path.strip_prefix("/repos/acme/app/pulls/").filter(|_|method=="PATCH") {
             assert_eq!(body,json!({"state":"closed"}));

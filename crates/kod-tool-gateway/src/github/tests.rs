@@ -4,6 +4,7 @@ mod commits;
 mod contract;
 mod fixture;
 mod live;
+mod merged_pulls;
 mod objects;
 mod open_pulls;
 mod pr_outcomes_review;

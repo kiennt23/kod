@@ -1,6 +1,7 @@
 pub mod acceptance;
 pub mod artifacts;
 pub mod binding;
+pub mod bootstrap;
 pub mod chatgpt;
 pub mod config;
 pub mod deadlines;

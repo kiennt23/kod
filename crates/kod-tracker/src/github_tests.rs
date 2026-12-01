@@ -134,6 +134,9 @@ async fn api(
         let mut v = issue(n);
         v["title"] = body["title"].clone();
         v["body"] = body["body"].clone();
+        if let Some(labels) = body["labels"].as_array() {
+            v["labels"] = labels.iter().map(|l| json!({"name": l})).collect();
+        }
         s.issues.insert(n, v.clone());
         return (StatusCode::CREATED, ok(v).1);
     }
@@ -575,6 +578,34 @@ fn ticket_kind_comes_from_its_kind_label() {
     );
     set(json!([{"name": "kod:domain"}, {"name": "kod:bootstrap"}]));
     assert!(h.github.get_issue("acme/app#1").is_err());
+}
+
+#[test]
+fn filed_tickets_carry_their_fields_and_kind_label() {
+    let h = Harness::new();
+    let ticket = crate::NewTicket {
+        title: "Bootstrap: technical design".into(),
+        body: "Draft the design.".into(),
+        acceptance_criteria: vec!["docs/design.md exists".into()],
+        requirement_id: "KOD-BOOTSTRAP-G3".into(),
+        risk_class: "low".into(),
+        approved_versions: vec!["scope".into(), "brief".into()],
+        kind: crate::Kind::Bootstrap,
+    };
+    let key = h.github.create_ticket(&ticket).unwrap();
+    let issue = h.github.get_issue(&key).unwrap();
+    assert_eq!(issue.title, ticket.title);
+    assert_eq!(issue.requirement_id.as_deref(), Some("KOD-BOOTSTRAP-G3"));
+    assert_eq!(issue.risk_class.as_deref(), Some("low"));
+    assert_eq!(issue.acceptance_criteria, ticket.acceptance_criteria);
+    assert_eq!(issue.approved_versions, ticket.approved_versions);
+    assert_eq!(issue.kind, crate::Kind::Bootstrap);
+    let mut forged = ticket.clone();
+    forged.body = "<!-- kod:issue {} -->".into();
+    assert!(h.github.create_ticket(&forged).is_err());
+    h.store.lock().unwrap().reject_create = Some(StatusCode::UNPROCESSABLE_ENTITY);
+    let error = h.github.create_ticket(&ticket).unwrap_err();
+    assert_eq!(write_outcome(&error), WriteOutcome::NotApplied);
 }
 
 #[test]
