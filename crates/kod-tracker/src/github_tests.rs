@@ -554,6 +554,30 @@ fn bounded_contexts_come_from_the_mapped_metadata_field() {
 }
 
 #[test]
+fn ticket_kind_comes_from_its_kind_label() {
+    let h = Harness::new();
+    let set = |labels: Value| {
+        h.store.lock().unwrap().issues.get_mut(&1).unwrap()["labels"] = labels;
+    };
+    assert_eq!(
+        h.github.get_issue("acme/app#1").unwrap().kind,
+        crate::Kind::Code
+    );
+    set(json!([{"name": "product"}, {"name": "kod:domain"}]));
+    let domain = h.github.get_issue("acme/app#1").unwrap();
+    assert_eq!(domain.kind, crate::Kind::Domain);
+    set(json!([{"name": "kod:bootstrap"}]));
+    let bootstrap = h.github.get_issue("acme/app#1").unwrap();
+    assert_eq!(bootstrap.kind, crate::Kind::Bootstrap);
+    assert_ne!(
+        crate::Kind::from_labels(["kod:domain"]).unwrap(),
+        crate::Kind::from_labels(["kod:bootstrap"]).unwrap()
+    );
+    set(json!([{"name": "kod:domain"}, {"name": "kod:bootstrap"}]));
+    assert!(h.github.get_issue("acme/app#1").is_err());
+}
+
+#[test]
 fn normal_github_data_preserves_metadata_labels_and_local_links() {
     let h = Harness::new();
     {

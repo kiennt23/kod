@@ -110,6 +110,7 @@ fn unsupported_tracker_records_failure_instead_of_a_posted_comment() {
             required: vec!["design".into()],
             current: [("design".into(), "design-v3".into())].into(),
             acceptable: Default::default(),
+            kind: Default::default(),
         })
         .unwrap(),
     )

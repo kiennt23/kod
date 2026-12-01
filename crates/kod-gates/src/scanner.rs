@@ -116,7 +116,7 @@ impl ScanConfig {
             bail!("scan timeout or memory limit out of range");
         }
         if self.commands.len() != 4
-            || crate::CHECKS[3..].iter().any(|name| {
+            || crate::CHECKS[4..].iter().any(|name| {
                 self.commands.get(*name).is_none_or(|args| {
                     args.is_empty()
                         || !args[0].starts_with('/')

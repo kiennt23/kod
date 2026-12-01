@@ -177,7 +177,7 @@ ones and `init` fills them in.
 A pilot can start without it: snapshot activation needs it only once kod has
 open pull requests, and nothing else on the host does.
 
-The seven PR checks are reported by a **second, separate App** so that the
+The eight PR checks are reported by a **second, separate App** so that the
 agent's App can never mark its own work as passing. It needs **Checks: Read
 and write**, plus **Contents**, **Pull requests** and **Metadata: Read-only**.
 Install it on the same repository, then follow

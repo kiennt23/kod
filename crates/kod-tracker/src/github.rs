@@ -248,6 +248,12 @@ impl GitHub {
                     || (w.starts_with("kod:") && w.len() > 4 && !w.chars().any(char::is_control))),
             "GitHub workflow labels must use the reserved kod: namespace"
         );
+        ensure!(
+            mapping
+                .workflows()
+                .all(|w| w != crate::DOMAIN_LABEL && w != crate::BOOTSTRAP_LABEL),
+            "kod:domain and kod:bootstrap name ticket kinds, not workflow states"
+        );
         let mut headers = HeaderMap::new();
         headers.insert(
             reqwest::header::ACCEPT,
@@ -491,10 +497,9 @@ impl GitHub {
 
     fn state(&self, issue: &RawIssue) -> Result<State> {
         ensure!(
-            issue
-                .labels
-                .iter()
-                .all(|l| !l.name.starts_with("kod:") || self.mapping.standard(&l.name).is_some()),
+            issue.labels.iter().all(|l| !l.name.starts_with("kod:")
+                || self.mapping.standard(&l.name).is_some()
+                || [crate::DOMAIN_LABEL, crate::BOOTSTRAP_LABEL].contains(&l.name.as_str())),
             "unmapped GitHub workflow label"
         );
         ensure!(
@@ -619,6 +624,7 @@ impl Tracker for GitHub {
                 }
                 None => vec![],
             },
+            kind: crate::Kind::from_labels(raw.labels.iter().map(|l| l.name.as_str()))?,
             links: links.into_iter().collect(),
             state,
         })

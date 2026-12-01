@@ -4,7 +4,7 @@ pub mod github;
 pub mod records;
 pub mod scanner;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use kod_audit::{AuditLog, RUN_AUDIT};
 use kod_policy::Policy;
 use kod_tracker::{Issue, Tracker};
@@ -13,10 +13,11 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const CHECKS: [&str; 7] = [
+pub const CHECKS: [&str; 8] = [
     "inputs-current",
     "requester-check",
     "protected-paths",
+    "domain-contract",
     "tests",
     "sast",
     "dependency-scan",
@@ -149,6 +150,41 @@ pub struct Check {
 pub trait Forge {
     fn pull(&self, number: u64) -> Result<PullRequest>;
     fn report(&self, sha: &str, check: &Check) -> Result<()>;
+    /// A file's text at exactly `sha`, or `None` when the commit has no such file. Only the
+    /// `domain-contract` check reads files; a forge that can't fails it closed.
+    fn read(&self, _sha: &str, _path: &str) -> Result<Option<String>> {
+        bail!("this forge cannot read repository files")
+    }
+}
+
+/// The repository directory of the domain model.
+pub const DOMAIN_DIR: &str = "docs/domain";
+
+/// A PR that changes `docs/domain/` must leave a valid model that makes no refused change
+/// (`kod_domain::diff`): a published event is versioned, never broken in place.
+pub fn domain_contract(forge: &dyn Forge, pr: &PullRequest) -> Result<()> {
+    if !pr.paths.iter().any(|p| p.starts_with("docs/domain/")) {
+        return Ok(());
+    }
+    let at =
+        |sha: &str| kod_domain::load_with(&|rel| forge.read(sha, &format!("{DOMAIN_DIR}/{rel}")));
+    let new = at(&pr.head)?.context("docs/domain/ has no context-map.yaml at the PR head")?;
+    // With no model on the base branch yet, there is nothing to break.
+    let Some(old) = at(&pr.base)? else {
+        return Ok(());
+    };
+    let refused = kod_domain::diff::compare(&old, &new).refused;
+    if !refused.is_empty() {
+        bail!(
+            "{}",
+            refused
+                .iter()
+                .map(|r| r.reason.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
+    Ok(())
 }
 
 /// Scans exactly `sha`, never a branch name. Nonzero exits, missing tools,
@@ -365,7 +401,7 @@ impl Gates<'_> {
         Ok(())
     }
 
-    /// Run all seven checks. `target` is the PR head, or the merge candidate
+    /// Run all eight checks. `target` is the PR head, or the merge candidate
     /// SHA from a VERIFIED merge-group delivery whose constituent PR head
     /// equals `e.head`. The caller serializes deliveries and registry updates
     /// for the repository. Every constituent must pass before a group passes.
@@ -426,7 +462,28 @@ impl Gates<'_> {
             .as_ref()
             .map_err(|_| anyhow::anyhow!("review state is invalid"))
             .and_then(|a| self.approved("merge", e, &issue, a));
-        let protected = if pr.paths.iter().any(|p| self.config.protects(p)) {
+        let outside: Vec<&str> = pr
+            .paths
+            .iter()
+            .filter(|p| !issue.kind.allows(p))
+            .map(String::as_str)
+            .collect();
+        let protected = if !outside.is_empty() {
+            Err(anyhow::anyhow!(
+                "a {} ticket may not change {}: {}",
+                match issue.kind {
+                    kod_tracker::Kind::Code => "code",
+                    kod_tracker::Kind::Domain => "domain",
+                    kod_tracker::Kind::Bootstrap => "bootstrap",
+                },
+                outside.join(", "),
+                match issue.kind {
+                    kod_tracker::Kind::Code => "docs/domain/ changes only through a domain ticket",
+                    kod_tracker::Kind::Domain => "a domain ticket changes docs/domain/ only",
+                    kod_tracker::Kind::Bootstrap => "a bootstrap ticket changes docs/ only",
+                }
+            ))
+        } else if pr.paths.iter().any(|p| self.config.protects(p)) {
             approvals
                 .as_ref()
                 .map_err(|_| anyhow::anyhow!("review state is invalid"))
@@ -453,8 +510,9 @@ impl Gates<'_> {
             outcome("inputs-current", inputs),
             outcome("requester-check", requester),
             outcome("protected-paths", protected),
+            outcome("domain-contract", domain_contract(self.forge, &pr)),
         ];
-        for name in &CHECKS[3..] {
+        for name in &CHECKS[4..] {
             self.audit.append(RUN_AUDIT, &json!({"kind": "gate_scan", "repo": e.repo, "sha": target, "name": name,
                 "run": e.run, "policy_version": self.policy.version(), "runner_config_version": e.runner_config_version,
                 "scan_config_version": self.scanner.version()?}))?;

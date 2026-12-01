@@ -93,10 +93,11 @@ pub fn resolve(config: Arc<FsConfig>, s: Sources) -> ResolveAdmission {
             "ticket changed during admission"
         );
         let prompt = format!(
-            "{}\n\n{}\n\nAcceptance criteria:\n{}",
+            "{}\n\n{}\n\nAcceptance criteria:\n{}{}",
             issue.title,
             issue.body,
-            issue.acceptance_criteria.join("\n")
+            issue.acceptance_criteria.join("\n"),
+            brief(&issue)
         );
         Ok(Admitted {
             binding,
@@ -141,4 +142,24 @@ pub fn execute(config: Arc<FsConfig>) -> Execute {
         runner::run(&spec(&config, a), gate, &stop, workspace)
             .with_context(|| format!("connected run {run}"))
     })
+}
+
+/// What the run must know about its ticket's kind: the paths it may change and the domain
+/// practices it applies. Empty for a code ticket that names no bounded context.
+pub fn brief(issue: &kod_tracker::Issue) -> String {
+    let text = match issue.kind {
+        kod_tracker::Kind::Domain => include_str!("../briefs/domain.md").to_owned(),
+        kod_tracker::Kind::Bootstrap => include_str!("../briefs/bootstrap.md").to_owned(),
+        kod_tracker::Kind::Code if issue.contexts.is_empty() => return String::new(),
+        kod_tracker::Kind::Code => include_str!("../briefs/code.md").replace(
+            "{contexts}",
+            &issue
+                .contexts
+                .iter()
+                .map(|c| format!("`{c}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+    };
+    format!("\n\n{}", text.trim_end())
 }

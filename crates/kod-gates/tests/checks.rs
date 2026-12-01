@@ -37,6 +37,8 @@ struct Git {
     reads: AtomicUsize,
     change_on_read: bool,
     fail_failure_report: bool,
+    /// (sha, path) to text.
+    files: Mutex<BTreeMap<(String, String), String>>,
 }
 impl Forge for Git {
     fn pull(&self, _: u64) -> Result<PullRequest> {
@@ -58,6 +60,14 @@ impl Forge for Git {
             bail!("GitHub unavailable");
         }
         Ok(())
+    }
+    fn read(&self, sha: &str, path: &str) -> Result<Option<String>> {
+        Ok(self
+            .files
+            .lock()
+            .unwrap()
+            .get(&(sha.to_string(), path.to_string()))
+            .cloned())
     }
 }
 #[derive(Default)]
@@ -150,6 +160,7 @@ fn fixture() -> Fixture {
             reads: AtomicUsize::new(0),
             change_on_read: false,
             fail_failure_report: false,
+            files: Mutex::default(),
         },
         scans: Scans::default(),
         dir,
@@ -183,11 +194,11 @@ impl Fixture {
 fn all_checks_pass_for_current_inputs_and_an_independent_approval() {
     let f = fixture();
     let checks = f.run();
-    assert_eq!(checks.len(), 7);
+    assert_eq!(checks.len(), CHECKS.len());
     assert!(checks.iter().all(|c| c.conclusion == Conclusion::Success));
     let reports = f.git.reports.lock().unwrap();
     assert!(
-        reports[..7]
+        reports[..CHECKS.len()]
             .iter()
             .all(|(_, c)| c.conclusion == Conclusion::Pending)
     );
@@ -314,7 +325,7 @@ fn reporting_failures_preserve_the_evaluation_cause_and_attempt_every_check() {
             .iter()
             .filter(|(_, check)| check.conclusion == Conclusion::Failure)
             .count(),
-        7
+        CHECKS.len()
     );
     let db = rusqlite::Connection::open(f.dir.path().join("audit.db")).unwrap();
     let reason: String = db.query_row("SELECT json_extract(payload, '$.error') FROM audit WHERE json_extract(payload, '$.kind') = 'gate_evaluation_failed'", [], |r| r.get(0)).unwrap();
@@ -361,7 +372,7 @@ fn one_owner_cannot_supply_two_approvals_under_different_casing() {
 
 #[test]
 fn every_scan_failure_blocks_its_required_check() {
-    for name in &CHECKS[3..] {
+    for name in &CHECKS[4..] {
         let mut f = fixture();
         f.scans.fail = Some((*name).into());
         f.fails(name);
@@ -478,7 +489,7 @@ fn bypass_events_are_durable_and_rules_pin_every_check_to_the_app() {
             .as_array()
             .unwrap()
             .len(),
-        7
+        CHECKS.len()
     );
     assert!(
         checks["parameters"]["required_status_checks"]
@@ -488,4 +499,101 @@ fn bypass_events_are_durable_and_rules_pin_every_check_to_the_app() {
             .all(|c| c["integration_id"] == 123)
     );
     assert!(kod_gates::ruleset(0).is_err());
+}
+
+fn checks_of(f: &Fixture) -> BTreeMap<String, Conclusion> {
+    f.run()
+        .into_iter()
+        .map(|c| (c.name, c.conclusion))
+        .collect()
+}
+
+fn label(f: &Fixture, label: &str) {
+    let mut story = f.tracker.issue("FAKE-1").unwrap();
+    story.labels = vec![label.into()];
+    f.tracker.add_issue("FAKE-1", story);
+}
+
+#[test]
+fn each_ticket_kind_changes_only_its_own_paths() {
+    let f = fixture();
+    let cases: [(&str, &str, bool); 7] = [
+        ("", "docs/domain/billing/model.yaml", false),
+        ("", "docs/design.md", true),
+        ("kod:domain", "docs/domain/billing/model.yaml", true),
+        ("kod:domain", "src/main.rs", false),
+        ("kod:domain", "docs/brief.md", false),
+        ("kod:bootstrap", "docs/domain/context-map.yaml", true),
+        ("kod:bootstrap", "src/main.rs", false),
+    ];
+    for (kind, path, passes) in cases {
+        label(&f, kind);
+        f.git.pr.lock().unwrap().paths = vec![path.into()];
+        // A domain file at the head keeps domain-contract out of the way.
+        let conclusion = checks_of(&f)["protected-paths"];
+        assert_eq!(
+            conclusion == Conclusion::Success,
+            passes,
+            "{kind:?} changing {path}"
+        );
+    }
+}
+
+const MAP: &str = "version: 1\ncontexts:\n  - id: billing\n    subdomain: core\n    owner: kiennt23\n  - id: notify\n    subdomain: generic\n    owner: kiennt23\nrelationships:\n  - upstream: billing\n    downstream: notify\n    kind: customer-supplier\n";
+const BILLING: &str = "version: 1\ncontext: billing\nsubdomain: core\npaths: [crates/billing/**]\naggregates:\n  - id: billing.invoice\n    root: Invoice\n    events: [InvoiceIssued]\nevents:\n  - id: billing.InvoiceIssued\n    crosses: [notify]\n";
+const NOTIFY: &str = "version: 1\ncontext: notify\nsubdomain: generic\npaths: [crates/notify/**]\n";
+
+fn domain_at(f: &Fixture, sha: &str, billing: &str) {
+    let mut files = f.git.files.lock().unwrap();
+    for (path, text) in [
+        ("docs/domain/context-map.yaml", MAP),
+        ("docs/domain/billing/model.yaml", billing),
+        ("docs/domain/notify/model.yaml", NOTIFY),
+    ] {
+        files.insert((sha.into(), path.into()), text.into());
+    }
+}
+
+#[test]
+fn domain_contract_refuses_breaking_a_published_event_in_place() {
+    let f = fixture();
+    label(&f, "kod:domain");
+    f.git.pr.lock().unwrap().paths = vec!["docs/domain/billing/model.yaml".into()];
+    domain_at(&f, BASE, BILLING);
+    domain_at(&f, HEAD, &BILLING.replace("    crosses: [notify]\n", ""));
+    let checks = f.run();
+    let check = checks.iter().find(|c| c.name == "domain-contract").unwrap();
+    assert_eq!(check.conclusion, Conclusion::Failure);
+    assert!(
+        check.summary.contains("new event version"),
+        "{}",
+        check.summary
+    );
+
+    // Versioning it instead passes.
+    let v2 = BILLING
+        .replace("events: [InvoiceIssued]", "events: [InvoiceIssued, InvoiceIssuedV2]")
+        .replace(
+            "    crosses: [notify]\n",
+            "    crosses: [notify]\n    replaced_by: billing.InvoiceIssuedV2\n  - id: billing.InvoiceIssuedV2\n    crosses: [notify]\n",
+        );
+    domain_at(&f, HEAD, &v2);
+    assert_eq!(checks_of(&f)["domain-contract"], Conclusion::Success);
+
+    // An invalid model at the head fails; a first model with no base passes.
+    domain_at(&f, HEAD, "version: 2\n");
+    assert_eq!(checks_of(&f)["domain-contract"], Conclusion::Failure);
+    f.git
+        .files
+        .lock()
+        .unwrap()
+        .retain(|(sha, _), _| sha != BASE);
+    domain_at(&f, HEAD, BILLING);
+    assert_eq!(checks_of(&f)["domain-contract"], Conclusion::Success);
+}
+
+#[test]
+fn domain_contract_passes_a_pr_that_leaves_docs_domain_alone() {
+    let f = fixture();
+    assert_eq!(checks_of(&f)["domain-contract"], Conclusion::Success);
 }

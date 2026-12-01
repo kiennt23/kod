@@ -46,6 +46,8 @@ pub struct FakeIssue {
     pub approved_versions: Vec<String>,
     /// Keys of linked issues.
     pub links: Vec<String>,
+    /// Labels besides the workflow state, such as `kod:domain`.
+    pub labels: Vec<String>,
 }
 
 #[derive(Default)]
@@ -170,6 +172,7 @@ impl Tracker for FakeTracker {
                     .as_ref()
                     .and_then(|f| i.fields.get(f)),
             )?,
+            kind: crate::Kind::from_labels(i.labels.iter().map(String::as_str))?,
             links: i.links,
             state,
         })
@@ -324,6 +327,7 @@ pub fn sandbox() -> (FakeTracker, Sandbox) {
             .into(),
             approved_versions: vec!["https://docs.example/brief?rev=3".into()],
             links: vec![],
+            labels: vec![],
         },
     );
     t.add_member("dev");

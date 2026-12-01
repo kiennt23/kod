@@ -182,6 +182,38 @@ impl GitHub {
 }
 
 impl Forge for GitHub {
+    fn read(&self, sha: &str, path: &str) -> Result<Option<String>> {
+        validate_sha(sha)?;
+        crate::validate_path(path)?;
+        let mut url = reqwest::Url::parse(&self.url("contents/"))?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("invalid GitHub API base"))?
+            .pop_if_empty()
+            .extend(path.split('/'));
+        url.query_pairs_mut().append_pair("ref", sha);
+        let response = self
+            .client
+            .get(url)
+            .header(
+                reqwest::header::ACCEPT,
+                HeaderValue::from_static("application/vnd.github.raw+json"),
+            )
+            .send()
+            .map_err(|e| anyhow::anyhow!("GitHub contents: {}", e.without_url()))?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !response.status().is_success() {
+            bail!("GitHub returned HTTP {}", response.status());
+        }
+        let mut bytes = Vec::new();
+        response.take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > 1024 * 1024 {
+            bail!("{path} exceeds 1 MiB");
+        }
+        Ok(Some(String::from_utf8(bytes).context("file is not UTF-8")?))
+    }
+
     fn pull(&self, number: u64) -> Result<PullRequest> {
         let path = format!("pulls/{number}");
         let raw: Pull = serde_json::from_value(self.request(Method::GET, &path, None)?)?;

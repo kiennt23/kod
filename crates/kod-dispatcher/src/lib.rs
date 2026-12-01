@@ -204,12 +204,15 @@ pub fn revision(i: &Issue) -> String {
         &i.risk_class,
         &i.approved_versions,
     );
-    // Contexts join the hash only when set, so tickets without them keep their revision.
-    let text = if i.contexts.is_empty() {
+    // Contexts and a kind join the hash only when set, so other tickets keep their revision.
+    let mut text = if i.contexts.is_empty() {
         format!("{fields:?}")
     } else {
         format!("{fields:?}{:?}", i.contexts)
     };
+    if i.kind != kod_tracker::Kind::Code {
+        text += &format!("{:?}", i.kind);
+    }
     hex(&Sha256::digest(text.as_bytes())[..8])
 }
 

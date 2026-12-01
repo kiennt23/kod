@@ -36,6 +36,11 @@ namespace is an error. The trigger is outside that namespace. A transition
 preserves unrelated labels, makes separate label/state writes,
 then verifies the resulting state. Serialize trusted writes; concurrent
 human changes can cause a refusal requiring reconciliation.
+Two more labels in that namespace set the ticket kind instead of a state:
+`kod:domain` (the run may change only `docs/domain/`) and `kod:bootstrap`
+(only `docs/`). Provision them too; a ticket with both is refused, and a
+mapping may not use either as a workflow state. Adding or removing one
+changes the ticket's revision, so a queued run reads the ticket again.
 Plain labels named `open` or `closed` are unrelated to workflow state and
 are preserved. Human additions/removals in the `kod:` namespace emit an edit
 event so the dispatcher can invalidate a running task.

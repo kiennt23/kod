@@ -231,7 +231,7 @@ The comparison is deterministic: a program decides, not the agent and not the ap
 - `context-boundaries`: fails when code in one context imports another context's code with no relationship in the map, or past an anti-corruption layer. Per language, starting with Rust (module paths) and TypeScript (import paths).
 - `domain-terms`: reports new public type and module names in a context that are an *avoid* word in its glossary.
 
-`docs/domain/**` is a protected path for code tickets: only a domain ticket's PR may change it, and it needs the approvers named above.
+`docs/domain/**` is a protected path for code tickets: only a domain ticket's PR may change it, and it needs the approvers named above. A ticket's kind comes from its label (`kod:domain`, `kod:bootstrap`); `protected-paths` fails a domain ticket's PR that changes anything outside `docs/domain/`, and a bootstrap ticket's that changes anything outside `docs/`. The required `domain-contract` check fails a PR whose model is invalid or breaks a published event in place.
 
 **What else it feeds.** The context's subdomain can raise a ticket's risk class through the existing path rules (a team may say core-domain changes are at least medium). Context boundaries are the first candidates for trust boundaries in the threat model's data-flow diagram. Rejected or heavily rewritten domain drafts go into the eval set, like other upstream drafts, and *rework requests against the domain model* is a metric of its own.
 

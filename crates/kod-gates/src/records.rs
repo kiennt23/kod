@@ -17,6 +17,9 @@ pub struct Snapshot {
     /// Per link, the older revisions the host still accepts for this story's contexts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub acceptable: BTreeMap<String, Vec<String>>,
+    /// The story's ticket kind; a code ticket when absent.
+    #[serde(default)]
+    pub kind: kod_tracker::Kind,
 }
 
 /// Read-only bridge for host-maintained tracker and approval snapshots.
@@ -71,6 +74,7 @@ impl Tracker for HostRecords {
             // The host already expanded the required set (`Issue::required_links`).
             approved_versions: snapshot.required,
             contexts: vec![],
+            kind: snapshot.kind,
             links: vec![],
             state: State::InReview,
         })

@@ -188,6 +188,24 @@ fn yaml<T: serde::de::DeserializeOwned>(at: &str, text: &str) -> Result<T> {
 
 /// Reads and validates `dir` (a repo's `docs/domain`): the context map, one `model.yaml` per
 /// listed context, and nothing else but the `storming/` working directory.
+/// Loads a domain through `read`, which returns a file's text by its path relative to the
+/// domain directory, or `None` when it is absent: the context map, then each listed context's
+/// model. For readers that can't list a directory (a forge at one commit); `None` when the map
+/// itself is absent. Unlike `load` it can't see a model directory the map doesn't list.
+pub fn load_with(read: &dyn Fn(&str) -> Result<Option<String>>) -> Result<Option<Domain>> {
+    let Some(text) = read(CONTEXT_MAP)? else {
+        return Ok(None);
+    };
+    let map = parse_map(CONTEXT_MAP, &text)?;
+    let mut models = Vec::new();
+    for context in &map.contexts {
+        let path = format!("{}/{MODEL}", context.id);
+        let text = read(&path)?.with_context(|| format!("{path} is missing"))?;
+        models.push(parse_model(&path, &text)?);
+    }
+    Ok(Some(Domain::new(map, models)?))
+}
+
 pub fn load(dir: &Path) -> Result<Domain> {
     let read = |path: &Path| {
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
