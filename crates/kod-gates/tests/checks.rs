@@ -131,6 +131,7 @@ fn fixture() -> Fixture {
             protect_all: false,
             protected: vec!["critical".into()],
             codeowners: vec!["kiennt23".into()],
+            enforce: vec![],
         },
         evidence: Evidence {
             repo: "acme/app".into(),
@@ -194,11 +195,11 @@ impl Fixture {
 fn all_checks_pass_for_current_inputs_and_an_independent_approval() {
     let f = fixture();
     let checks = f.run();
-    assert_eq!(checks.len(), CHECKS.len());
+    assert_eq!(checks.len(), Config::reported().count());
     assert!(checks.iter().all(|c| c.conclusion == Conclusion::Success));
     let reports = f.git.reports.lock().unwrap();
     assert!(
-        reports[..CHECKS.len()]
+        reports[..Config::reported().count()]
             .iter()
             .all(|(_, c)| c.conclusion == Conclusion::Pending)
     );
@@ -596,4 +597,120 @@ fn domain_contract_refuses_breaking_a_published_event_in_place() {
 fn domain_contract_passes_a_pr_that_leaves_docs_domain_alone() {
     let f = fixture();
     assert_eq!(checks_of(&f)["domain-contract"], Conclusion::Success);
+}
+
+/// A model with billing, notify and an unrelated ledger context; billing's glossary avoids
+/// "bill" and "statement".
+fn advisory_fixture(contexts: &str) -> Fixture {
+    let f = fixture();
+    let mut story = f.tracker.issue("FAKE-1").unwrap();
+    story.fields.insert("contexts".into(), contexts.into());
+    f.tracker.add_issue("FAKE-1", story);
+    let map = MAP.replace(
+        "relationships:",
+        "  - id: ledger\n    subdomain: supporting\n    owner: kiennt23\nrelationships:",
+    ) + "shared_paths: [Cargo.lock, \"docs/**\"]\n";
+    let billing = format!(
+        "{BILLING}terms:\n  - id: billing.invoice\n    term: Invoice\n    means: A request for payment.\n    avoid: [bill, statement]\n"
+    );
+    let ledger = "version: 1\ncontext: ledger\nsubdomain: supporting\npaths: [crates/ledger/**]\n";
+    let mut files = f.git.files.lock().unwrap();
+    for (path, text) in [
+        ("docs/domain/context-map.yaml", map.as_str()),
+        ("docs/domain/billing/model.yaml", billing.as_str()),
+        ("docs/domain/notify/model.yaml", NOTIFY),
+        ("docs/domain/ledger/model.yaml", ledger),
+        (
+            "crates/billing/Cargo.toml",
+            "[package]\nname = \"billing-core\"\n",
+        ),
+    ] {
+        files.insert((HEAD.into(), path.into()), text.into());
+    }
+    drop(files);
+    f
+}
+
+fn change(f: &Fixture, path: &str, head: &str) {
+    f.git.pr.lock().unwrap().paths.push(path.into());
+    f.git
+        .files
+        .lock()
+        .unwrap()
+        .insert((HEAD.into(), path.into()), head.into());
+}
+
+fn summary(f: &Fixture, name: &str) -> (Conclusion, String) {
+    let c = f.run().into_iter().find(|c| c.name == name).unwrap();
+    (c.conclusion, c.summary)
+}
+
+#[test]
+fn advisory_checks_pass_a_clean_pr() {
+    let f = advisory_fixture("billing");
+    f.git.pr.lock().unwrap().paths = vec![];
+    change(
+        &f,
+        "crates/billing/src/lib.rs",
+        "use notify::Send;\npub struct Invoice;\n",
+    );
+    change(&f, "Cargo.lock", "");
+    for name in kod_gates::advisory::ADVISORY {
+        assert_eq!(summary(&f, name).0, Conclusion::Success, "{name}");
+    }
+}
+
+#[test]
+fn advisory_checks_report_seeded_problems_as_neutral() {
+    let f = advisory_fixture("billing");
+    f.git.pr.lock().unwrap().paths = vec![];
+    change(&f, "crates/ledger/src/lib.rs", "pub struct Entry;\n");
+    change(
+        &f,
+        "crates/billing/src/lib.rs",
+        "use ledger::Entry;\npub struct Bill;\npub(crate) enum Statement {}\n",
+    );
+    let (scope, why) = summary(&f, "context-scope");
+    assert_eq!(scope, Conclusion::Neutral);
+    assert!(
+        why.contains("crates/ledger/src/lib.rs belongs to context ledger"),
+        "{why}"
+    );
+    let (bounds, why) = summary(&f, "context-boundaries");
+    assert_eq!(bounds, Conclusion::Neutral);
+    assert!(why.contains("uses ledger (ledger)"), "{why}");
+    let (terms, why) = summary(&f, "domain-terms");
+    assert_eq!(terms, Conclusion::Neutral);
+    assert!(
+        why.contains("Bill is a word") && why.contains("Statement"),
+        "{why}"
+    );
+
+    // A name the base already had is not new, and an enforced check fails instead.
+    f.git.files.lock().unwrap().insert(
+        (BASE.into(), "crates/billing/src/lib.rs".into()),
+        "pub struct Bill;\n".into(),
+    );
+    let mut f = f;
+    f.config.enforce = vec!["domain-terms".into()];
+    let (terms, why) = summary(&f, "domain-terms");
+    assert_eq!(terms, Conclusion::Failure);
+    assert!(
+        !why.contains("Bill is") && why.contains("Statement"),
+        "{why}"
+    );
+    // Advisory findings don't touch the path checks (inputs-current fails here only because the
+    // fixture's pins lack the domain links a context ticket requires).
+    let checks = checks_of(&f);
+    assert_eq!(checks["protected-paths"], Conclusion::Success);
+    assert_eq!(checks["domain-contract"], Conclusion::Success);
+}
+
+#[test]
+fn enforce_names_only_advisory_checks() {
+    let mut f = fixture();
+    f.config.enforce = vec!["tests".into()];
+    assert!(f.config.validate().is_err());
+    f.config.enforce = vec!["context-scope".into()];
+    f.config.validate().unwrap();
 }

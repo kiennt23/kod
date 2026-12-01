@@ -15,6 +15,18 @@ reads the model at the PR's base and head and fails when the head is not a
 valid model or makes a refused change (`kod-domain diff` exit 3): a published
 event broken in place instead of versioned with `replaced_by`.
 
+Three advisory checks are reported next to them but are not required:
+`context-scope` (a code ticket's PR changes only its contexts' `paths` and the
+map's `shared_paths`), `context-boundaries` (a changed Rust file in one context
+names another context's crate only where the map relates them; crate names come
+from `<dir>/Cargo.toml` for each `<dir>/**` path, else the directory name) and
+`domain-terms` (a new public type or module name in a context is not one of its
+glossary's `avoid` words). A finding reports `neutral` with the reason. They
+read the model and the changed files at the PR head, so a repository without
+`docs/domain/` passes all three. Once a check's false positives are known, name
+it in the gates configuration's `"enforce": [...]` to report findings as
+failures, and add it to the ruleset's required checks by hand.
+
 A ruleset generated before `domain-contract` existed doesn't require it:
 generate the ruleset again and replace the installed one.
 

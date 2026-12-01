@@ -321,6 +321,19 @@ impl Domain {
     }
 
     /// Whether the map joins `a` and `b`, in either direction.
+    /// The context whose `paths` match `path`, if any.
+    pub fn owner_of(&self, path: &str) -> Option<&str> {
+        self.models
+            .iter()
+            .find(|(_, m)| m.paths.iter().any(|p| matches(p, path)))
+            .map(|(id, _)| id.as_str())
+    }
+
+    /// Whether `path` is one of the context map's shared paths.
+    pub fn shared(&self, path: &str) -> bool {
+        self.map.shared_paths.iter().any(|p| matches(p, path))
+    }
+
     pub fn related(&self, a: &str, b: &str) -> bool {
         self.map.relationships.iter().any(|r| {
             (r.upstream == a && r.downstream == b) || (r.upstream == b && r.downstream == a)
@@ -625,4 +638,27 @@ pub fn glob(path: &str) -> Result<()> {
         "path {path:?} must be repo-relative, with no empty, . or .. segment"
     );
     Ok(())
+}
+
+/// Whether a repo-relative `path` matches a `paths` glob: `**` is any number of whole segments,
+/// `*` any run of characters within one segment, anything else literal.
+pub fn matches(pattern: &str, path: &str) -> bool {
+    fn segment(p: &[u8], s: &[u8]) -> bool {
+        match (p.first(), s.first()) {
+            (None, None) => true,
+            (Some(b'*'), _) => segment(&p[1..], s) || (!s.is_empty() && segment(p, &s[1..])),
+            (Some(a), Some(b)) if a == b => segment(&p[1..], &s[1..]),
+            _ => false,
+        }
+    }
+    fn segments(p: &[&str], s: &[&str]) -> bool {
+        match (p.first(), s.first()) {
+            (None, None) => true,
+            (Some(&"**"), _) => segments(&p[1..], s) || (!s.is_empty() && segments(p, &s[1..])),
+            (Some(a), Some(b)) if segment(a.as_bytes(), b.as_bytes()) => segments(&p[1..], &s[1..]),
+            _ => false,
+        }
+    }
+    let (p, s): (Vec<_>, Vec<_>) = (pattern.split('/').collect(), path.split('/').collect());
+    segments(&p, &s)
 }
