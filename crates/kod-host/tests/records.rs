@@ -191,6 +191,7 @@ fn tracker() -> kod_tracker::fake::FakeTracker {
         fields: Default::default(),
         approved_versions: vec!["design".into()],
         links: links.iter().map(|l| l.to_string()).collect(),
+        labels: vec![],
     };
     t.add_member("ann");
     t.add_issue("S-1", issue("ann", &["T-1", "T-2"]));
@@ -585,6 +586,7 @@ fn stage_takes_domain_links_and_admission_reads_their_contexts() {
         reporter: "po".into(),
         approved_versions: vec!["design".into()],
         contexts: vec!["billing".into()],
+        kind: kod_tracker::Kind::Code,
         links: vec![],
         state: kod_tracker::State::Ready,
     };

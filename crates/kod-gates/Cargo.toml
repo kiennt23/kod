@@ -9,6 +9,7 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
 kod-audit = { path = "../kod-audit" }
+kod-domain = { path = "../kod-domain" }
 kod-policy = { path = "../kod-policy" }
 kod-tracker = { path = "../kod-tracker" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json"] }

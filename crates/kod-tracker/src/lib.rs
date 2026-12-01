@@ -12,6 +12,54 @@ mod signature;
 mod strict_json;
 pub use signature::hmac_sha256;
 
+/// What a ticket's run may change, from its `kod:domain` or `kod:bootstrap` label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Code and docs, never `docs/domain/**`.
+    #[default]
+    Code,
+    /// `docs/domain/**` only.
+    Domain,
+    /// `docs/**` only: the first requirements and domain model, then the design.
+    Bootstrap,
+}
+
+/// The label that makes a ticket a domain ticket.
+pub const DOMAIN_LABEL: &str = "kod:domain";
+/// The label that makes a ticket a bootstrap ticket.
+pub const BOOTSTRAP_LABEL: &str = "kod:bootstrap";
+
+impl Kind {
+    /// The kind a ticket's labels name; both kind labels at once is an error.
+    pub fn from_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Result<Kind> {
+        let mut kind = Kind::Code;
+        for label in labels {
+            let k = match label {
+                DOMAIN_LABEL => Kind::Domain,
+                BOOTSTRAP_LABEL => Kind::Bootstrap,
+                _ => continue,
+            };
+            anyhow::ensure!(
+                kind == Kind::Code || kind == k,
+                "a ticket is a domain or a bootstrap ticket, not both"
+            );
+            kind = k;
+        }
+        Ok(kind)
+    }
+
+    /// Whether a run of this kind may change `path` (repository-relative).
+    pub fn allows(self, path: &str) -> bool {
+        let under = |prefix: &str| path.starts_with(prefix);
+        match self {
+            Kind::Code => !under("docs/domain/") && path != "docs/domain",
+            Kind::Domain => under("docs/domain/"),
+            Kind::Bootstrap => under("docs/"),
+        }
+    }
+}
+
 /// The standard workflow states. The core uses only these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,6 +112,9 @@ pub struct Issue {
     /// is unmapped or unset. Each adds that context's approved domain model to the required set.
     #[serde(default)]
     pub contexts: Vec<String>,
+    /// From the ticket's kind label; a code ticket when it has none.
+    #[serde(default)]
+    pub kind: Kind,
     /// Keys of the issues linked to this one, e.g. its rework requests.
     pub links: Vec<String>,
     pub state: State,

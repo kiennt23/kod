@@ -1,10 +1,22 @@
 # Phase 1.7 gates
 
-`kod-gates` evaluates authoritative host records and reports seven required
+`kod-gates` evaluates authoritative host records and reports eight required
 GitHub checks: `inputs-current`, `requester-check`, `protected-paths`,
-`tests`, `sast`, `dependency-scan`, and `secret-scan`. Scans execute the exact
-PR head, or the verified merge candidate; approvals always bind to the PR
-head. This branch does not change live GitHub rules or install a host.
+`domain-contract`, `tests`, `sast`, `dependency-scan`, and `secret-scan`. Scans
+execute the exact PR head, or the verified merge candidate; approvals always
+bind to the PR head. This branch does not change live GitHub rules or install a
+host.
+
+`protected-paths` also enforces the ticket kind. A code ticket's PR may not
+change `docs/domain/`; a domain ticket's (`kod:domain`) may change only
+`docs/domain/`; a bootstrap ticket's (`kod:bootstrap`) may change only `docs/`.
+`domain-contract` passes a PR that leaves `docs/domain/` alone. Otherwise it
+reads the model at the PR's base and head and fails when the head is not a
+valid model or makes a refused change (`kod-domain diff` exit 3): a published
+event broken in place instead of versioned with `replaced_by`.
+
+A ruleset generated before `domain-contract` existed doesn't require it:
+generate the ruleset again and replace the installed one.
 
 ## Build and host isolation
 
@@ -159,7 +171,7 @@ in a trusted file and pass `--candidate <file>`:
 Never accept this binding from a PR comment or an unsigned request. The
 runner rechecks the PR/reviews/story after scans and checks artifact revisions
 again before reporting successes. The merge queue candidate receives all
-seven checks, with current inputs and PR-head approvals evaluated again.
+eight checks, with current inputs and PR-head approvals evaluated again.
 This is the connected event-ingester contract for 6b; this sub-plan's
 acceptance exercises it with fake tracker/forge records.
 

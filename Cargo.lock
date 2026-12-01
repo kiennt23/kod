@@ -1008,6 +1008,7 @@ dependencies = [
  "clap",
  "getrandom 0.4.3",
  "kod-audit",
+ "kod-domain",
  "kod-policy",
  "kod-tracker",
  "reqwest",
