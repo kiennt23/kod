@@ -562,6 +562,10 @@ impl Service {
             let artifacts = parts.artifacts.clone();
             Arc::new(move || artifacts.known_contexts())
         };
+        let active_links: kod_dispatcher::ActiveLinks = {
+            let artifacts = parts.artifacts.clone();
+            Arc::new(move || artifacts.active_links())
+        };
         let parts2 = Parts {
             trace: trace.clone(),
             ..parts
@@ -604,7 +608,8 @@ impl Service {
             let mut d =
                 kod_dispatcher::Dispatcher::open(dcfg, &db, Ok(policy), audit, tracker, gateway)?
                     .with_admission_guard(guard)
-                    .with_known_contexts(known_contexts);
+                    .with_known_contexts(known_contexts)
+                    .with_active_links(active_links);
             for (login, key) in cli_keys {
                 d = d.with_cli_key(&login, &key);
             }
@@ -843,7 +848,7 @@ pub async fn serve_refreshing_from(
             .map_err(|e| anyhow::anyhow!("refresh start panicked: {e}"))
             .and_then(|r| r)
     };
-    let refresher = match refresh {
+    let (refresher, adopter) = match refresh {
         Ok(r) => r,
         Err(e) => {
             return match service.shutdown().await {
@@ -854,6 +859,7 @@ pub async fn serve_refreshing_from(
     };
     term.await;
     refresher.stop();
+    adopter.stop();
     service.shutdown().await
 }
 
@@ -862,8 +868,12 @@ fn start_refresh(
     parts: &Parts,
     tracker: Arc<kod_tracker::github::GitHub>,
     origin: &AdapterOrigin,
-) -> Result<crate::refresh::Refresher> {
+) -> Result<(crate::refresh::Refresher, crate::bootstrap::Adopter)> {
     let dir = private_subdir(&config.paths.credential_dir.join("refresh"))?;
+    let adoption = Arc::new(origin.open(
+        config,
+        &private_subdir(&config.paths.credential_dir.join("bootstrap-github"))?,
+    )?);
     let scratch = private_subdir(&config.paths.credential_dir.join("refresh-records"))?;
     let product = Arc::new(origin.open(config, &dir)?);
     let source = crate::refresh::Timed::production(Arc::new(crate::refresh::WorkflowSource {
@@ -883,7 +893,7 @@ fn start_refresh(
     let (cfg, audit_db) = (config.clone(), config.paths.audit_db.clone());
     let db2 = db.clone();
     let blocked = crate::refresh::BlockedLog::default();
-    Ok(crate::refresh::Refresher::spawn(
+    let refresher = crate::refresh::Refresher::spawn(
         move || {
             kod_dispatcher::store::open(&db2)
                 .and_then(|c| crate::refresh::stories(&c))
@@ -897,7 +907,14 @@ fn start_refresh(
                 .inspect_err(|e| blocked.record(&audit, story, e))
         },
         crate::deadlines::RECONCILE,
-    ))
+    );
+    let adopter = crate::bootstrap::Adopter::spawn(
+        config.clone(),
+        parts.tracker.clone(),
+        adoption,
+        crate::deadlines::BOOTSTRAP,
+    );
+    Ok((refresher, adopter))
 }
 
 /// What `prepare` hands to the service: the validated config, the instance lock and the caller's extra.

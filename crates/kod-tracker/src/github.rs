@@ -767,6 +767,44 @@ impl Tracker for GitHub {
         Ok(key)
     }
 
+    fn create_ticket(&self, t: &crate::NewTicket) -> Result<String> {
+        let _guard = self
+            .writes
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GitHub write lock poisoned"))?;
+        ensure!(
+            !t.title.trim().is_empty()
+                && !t.acceptance_criteria.is_empty()
+                && !t.requirement_id.trim().is_empty()
+                && !t.risk_class.trim().is_empty()
+                && !t.body.contains("<!-- kod:issue"),
+            "incomplete ticket"
+        );
+        let mut metadata = serde_json::Map::new();
+        metadata.insert(
+            self.mapping.requirement_id_field.clone(),
+            json!(t.requirement_id),
+        );
+        metadata.insert(self.mapping.risk_class_field.clone(), json!(t.risk_class));
+        metadata.insert("acceptance_criteria".into(), json!(t.acceptance_criteria));
+        metadata.insert("approved_versions".into(), json!(t.approved_versions));
+        metadata.insert("links".into(), json!([]));
+        let body = format!(
+            "{}\n\n{META_START}{}{META_END}",
+            t.body,
+            serde_json::to_string_pretty(&metadata)?
+        );
+        let value = self.call(
+            Method::POST,
+            "issues",
+            Some(&json!({"title": t.title, "body": body, "labels": t.label().into_iter().collect::<Vec<_>>()})),
+        )?;
+        let raw: RawIssue = serde_json::from_value(value).context(WriteOutcome::Uncertain)?;
+        self.bind(&raw, raw.number)
+            .context(WriteOutcome::Uncertain)?;
+        Ok(self.key(raw.number))
+    }
+
     fn is_team_member(&self, user: &str) -> Result<bool> {
         if user.ends_with("[bot]") {
             return Ok(false);

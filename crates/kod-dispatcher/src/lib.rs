@@ -379,7 +379,13 @@ pub struct Dispatcher {
     admission_guard: Arc<dyn Fn() -> bool + Send + Sync>,
     /// The bounded contexts the active approved context map lists.
     known_contexts: KnownContexts,
+    /// The links of the active approved documents, when admission checks them.
+    active_links: Option<ActiveLinks>,
 }
+
+/// Reads the links of the active approved documents; admission refuses a ticket that needs one
+/// not approved yet, naming it, and an error refuses with the reason.
+pub type ActiveLinks = Arc<dyn Fn() -> Result<BTreeSet<String>> + Send + Sync>;
 
 /// Reads the bounded contexts of the active approved context map; an error refuses tickets that
 /// name contexts, with the reason.
@@ -409,6 +415,7 @@ impl Dispatcher {
             cli_keys: HashMap::new(),
             admission_guard: Arc::new(|| true),
             known_contexts: Arc::new(|| anyhow::bail!("no approved context map")),
+            active_links: None,
         };
         d.recover()?;
         Ok(d)
@@ -517,6 +524,13 @@ impl Dispatcher {
     /// Where admission reads the contexts a ticket may name.
     pub fn with_known_contexts(mut self, known: KnownContexts) -> Self {
         self.known_contexts = known;
+        self
+    }
+
+    /// Where admission reads which documents are approved, to refuse a ticket that needs one
+    /// that isn't yet (a design bootstrap before its requirements and domain model, say).
+    pub fn with_active_links(mut self, active: ActiveLinks) -> Self {
+        self.active_links = Some(active);
         self
     }
 
@@ -658,6 +672,25 @@ impl Dispatcher {
                 }
                 Err(e) => reasons.push(format!(
                     "the ticket names bounded contexts, but the approved context map can't be read: {}",
+                    scrub(&e)
+                )),
+            }
+        }
+        if let Some(active) = &self.active_links {
+            match active() {
+                Ok(active) => {
+                    for link in issue
+                        .required_links()
+                        .into_iter()
+                        .filter(|l| !active.contains(l))
+                    {
+                        reasons.push(format!(
+                            "the ticket needs the approved document {link}, which is not approved yet"
+                        ));
+                    }
+                }
+                Err(e) => reasons.push(format!(
+                    "the approved documents can't be read: {}",
                     scrub(&e)
                 )),
             }

@@ -138,3 +138,30 @@ fn an_invalid_context_name_fails_the_read() {
         "{e:#}"
     );
 }
+
+#[test]
+fn a_ticket_needing_a_document_not_yet_approved_is_refused_naming_it() {
+    let (_dir, t, gw, d) = with_domain("optional", None);
+    let d = d.with_active_links(Arc::new(|| Ok(["scope".to_string()].into())));
+    let mut i = t.issue("FAKE-1").unwrap();
+    i.approved_versions = vec!["scope".into(), "brief".into()];
+    t.add_issue("FAKE-1", i);
+    deliver(&t, &d, "d-1");
+    let c = last_comment(&t);
+    assert!(
+        c.contains("the ticket needs the approved document brief, which is not approved yet"),
+        "{c}"
+    );
+    assert!(!c.contains("document scope"), "{c}");
+    assert!(gw.calls().is_empty());
+
+    let (_dir, t, gw, d) = with_domain("optional", None);
+    let d = d.with_active_links(Arc::new(|| {
+        Ok(["scope".to_string(), "brief".to_string()].into())
+    }));
+    let mut i = t.issue("FAKE-1").unwrap();
+    i.approved_versions = vec!["scope".into(), "brief".into()];
+    t.add_issue("FAKE-1", i);
+    deliver(&t, &d, "d-1");
+    assert_eq!(gw.calls(), ["start run-1 FAKE-1 acme/app"]);
+}

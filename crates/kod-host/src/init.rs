@@ -1241,8 +1241,39 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             Box::new(|s: &str| Ok(expand_home(s.trim()))),
         )?;
         if file == starter && !file.exists() {
+            self.say(
+                "Four questions for the starter, in a sentence or two each. kod drafts the brief\nand domain model from them; Enter leaves one for you to fill in later.",
+            )?;
+            let mut intent = vec![];
+            for (heading, question) in [
+                (
+                    "What it is for",
+                    format!("What is {repo} for, and who uses it?"),
+                ),
+                (
+                    "First goal",
+                    "What should kod help achieve first?".to_string(),
+                ),
+                ("Off-limits", "What must kod never change?".to_string()),
+                (
+                    "Constraints",
+                    "What must kod respect: languages, platforms, rules, deadlines?".to_string(),
+                ),
+            ] {
+                let answer = self.ask_later(
+                    heading,
+                    &question,
+                    None,
+                    Box::new(|s: &str| Ok(s.trim().to_string())),
+                )?;
+                intent.push((heading, answer.unwrap_or_else(|| "Not stated yet.".into())));
+            }
+            let intent: String = intent
+                .iter()
+                .map(|(h, a)| format!("## {h}\n\n{a}\n\n"))
+                .collect();
             let text = format!(
-                "# {repo}: scope for kod\n\nkod may work on issues in {repo} that a maintainer labels for it. It pushes only to\nagent/* branches and opens draft pull requests; a person reviews and merges every change.\n\nIn scope: small, self-contained changes that an issue describes, with tests.\nOut of scope: secrets and credentials, CI and release configuration, and anything the issue\ndoes not ask for.\n\nEdit this file to say what {repo} is for, who uses it, what kod should achieve first and\nwhat is off-limits, then stage it again with kod-host snapshot stage --doc scope=FILE and\nkod-host snapshot activate. It is not a design: kod drafts the requirements, domain model\nand design from it for you to approve.\n"
+                "# {repo}: scope for kod\n\n{intent}## What kod may do\n\nkod may work on issues in {repo} that a maintainer labels for it. It pushes only to\nagent/* branches and opens draft pull requests; a person reviews and merges every change.\n\nIn scope: small, self-contained changes that an issue describes, with tests.\nOut of scope: secrets and credentials, CI and release configuration, and anything the issue\ndoes not ask for.\n\nEdit this file whenever the answers above change, then stage it again with kod-host snapshot\nstage --doc scope=FILE and kod-host snapshot activate. It is not a design: kod drafts the\nrequirements, domain model and design from it for you to approve.\n"
             );
             create_private_file(&file, text.as_bytes())?;
             self.say(format!("Wrote the starter {}.", file.display()))?;
@@ -1296,16 +1327,33 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             })
         })();
         match result {
-            Ok(()) => self.say(format!(
-                "Approved and activated {} as kod's scope note.",
-                file.display()
-            )),
+            Ok(()) => {
+                self.say(format!(
+                    "Approved and activated {} as kod's scope note.",
+                    file.display()
+                ))?;
+                self.bootstrap_tickets(&config, &repo)
+            }
             Err(e) => self.say(format!(
                 "  ! It was not activated: {e:#}\n  Try again with: kod-host snapshot stage --config {0} --out DIR --doc scope={1} --approval-ref REF,\n  then kod-host snapshot activate --config {0} --manifest DIR/manifest.json",
                 target.display(),
                 file.display()
             )),
         }
+    }
+
+    /// Asks the host to file the two bootstrap tickets; it does so once it runs.
+    fn bootstrap_tickets(&mut self, config: &FsConfig, repo: &str) -> Result<()> {
+        if !self.ask_yes(
+            "Have kod file its two bootstrap tickets: the requirements and domain model, then the design?",
+            true,
+        )? {
+            return Ok(());
+        }
+        crate::bootstrap::request_tickets(config)?;
+        self.say(format!(
+            "kod files them in {repo} when the host next starts. Add the trigger label to the first to start it.\nWhen you approve and merge its pull request, kod approves the brief and domain model itself;\nthen label the second, which kod refuses to start before that."
+        ))
     }
 
     fn model(&mut self, d: &Value, c: &mut Value, plan: &mut Plan) -> Result<()> {

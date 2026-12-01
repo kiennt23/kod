@@ -15,6 +15,7 @@ mod config;
 mod forge;
 mod http;
 mod issuance;
+mod merged;
 mod operations;
 mod pr_errors;
 mod preflight;
@@ -31,6 +32,7 @@ mod tests;
 
 pub use config::{AppCredentials, Config, RunPermit};
 use config::{identity, sha, valid_ref};
+pub use merged::MergedPull;
 pub use pulls::OpenPull;
 const PRUNE_AFTER: i64 = 7 * 24 * 3600;
 pub(super) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;

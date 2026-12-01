@@ -92,6 +92,13 @@ Pick one: a polling host does not serve `/webhook`, so the same event can never 
 
 `kod-host snapshot activate --manifest <candidate>` validates the candidate manifest, reads open PR heads from the product repository with a live call, invalidates their checks through the gates report path, then replaces `approval_manifest`. When there is no active manifest yet, the candidate is the host's first snapshot; `check` and `serve` refuse until one is active. The gate App is needed only when there are open run pull requests to invalidate: then it needs `KOD_GITHUB_TOKEN` (a dedicated installation token, as for `kod-gates run`) and the gates config, and refuses without them. With no open run PR (a pilot before its first PR) no check can depend on the old approvals, so neither is read. Any source or invalidation error refuses with "nothing was published"; the old manifest stays. Activation and the refresh share the global gates lock.
 
+## Bootstrap
+
+When `init` or `repo add` activates the first scope note, it asks four intent questions (what the repository is for and who uses it, what kod should achieve first, what is off-limits, what it must respect) and writes the answers into the starter. It then offers to have kod file its two bootstrap tickets and records the request in `<audit_db>.bootstrap.json`. Every two minutes `serve` reads that file and:
+
+- **Files the tickets once.** G1 (`KOD-BOOTSTRAP-G1`: brief and domain model, pins `scope`) and G3 (`KOD-BOOTSTRAP-G3`: design, pins `scope`, `brief` and `domain/context-map`), labelled `kod:bootstrap`, risk class low, no trigger label. Add the trigger label to start each. Admission refuses a ticket that pins a document not approved yet and names it, so G3 is refused until G1's files are active. A filing whose outcome is unknown is never repeated: the log says to check the tracker and remove that entry from the file.
+- **Approves merged documents.** For each kod run PR merged since the file was created whose ticket is `kod:bootstrap` or `kod:domain`, it stages the files the PR changed (`docs/brief.md` as `brief`, `docs/design.md` as `design`, the whole `docs/domain/` model when anything outside `storming/` changed; a domain ticket only the model) from the merge commit, approved by the policy owner or backup who approved the PR, at the merge time, with the PR link as the approval reference, then activates them as `snapshot activate` does and comments on the ticket. A PR merged without such a review, or whose model stage refuses, gets a comment saying why and is not retried; approve those files by hand with `snapshot stage` and `snapshot activate`. A read or activation error is retried on the next pass. Activation with open run PRs needs `KOD_GITHUB_TOKEN` in the host's environment, as `snapshot activate` does.
+
 ## Tracker credentials
 
 The host mints its own tracker installation token from the App key: tracker repository only, `issues:write` (plus implicit `metadata:read`), never the publish token. It lives in `credential_dir/tracker` (mode 0700, files 0600), is renewed five minutes before expiry and is revoked on exit. The installation identity is validated before use. Keep the publish credentials in a different directory.
@@ -121,6 +128,7 @@ These are deliberate. They show up as a missing or stale status comment, not as 
 | Labels stay pending | Not ready, or WIP full. See [dispatcher runbook](dispatcher-runbook.md). |
 | Kill switch during an outage | Still works: it bypasses policy and audit. |
 | Status comment stale | Check for `status_refresh_blocked` in the audit log, then the limits above. |
+| Bootstrap tickets not filed, or merged documents not approved | Look for `bootstrap:` lines in the host log. Tickets are filed only after init asked and a scope note is active; documents only from PRs merged after `<audit_db>.bootstrap.json` was created, with an approving review from the owner or backup. |
 | Old run token returns 401 after restart | Expected; tokens do not survive a restart and runs do not resume. |
 
 ## Owner steps that remain

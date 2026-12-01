@@ -188,6 +188,29 @@ pub struct Rework {
     pub evidence: Vec<String>,
 }
 
+/// A ticket the host files itself, such as a bootstrap ticket. It starts in a state mapped
+/// to ready, with no trigger label: a person still starts the run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewTicket {
+    pub title: String,
+    pub body: String,
+    pub acceptance_criteria: Vec<String>,
+    pub requirement_id: String,
+    pub risk_class: String,
+    pub approved_versions: Vec<String>,
+    pub kind: Kind,
+}
+
+impl NewTicket {
+    fn label(&self) -> Option<&'static str> {
+        match self.kind {
+            Kind::Code => None,
+            Kind::Domain => Some(DOMAIN_LABEL),
+            Kind::Bootstrap => Some(BOOTSTRAP_LABEL),
+        }
+    }
+}
+
 /// A task event from a webhook.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TaskEvent {
@@ -264,6 +287,11 @@ pub trait Tracker: Send + Sync {
     /// ready; returns its key.
     fn create_linked(&self, story: &str, kind: ReworkKind, fields: &Rework) -> Result<String>;
     fn is_team_member(&self, user: &str) -> Result<bool>;
+    /// Files a new ticket; returns its key. A transport failure after the request was sent is
+    /// uncertain: the caller reconciles before filing again.
+    fn create_ticket(&self, _ticket: &NewTicket) -> Result<String> {
+        anyhow::bail!("tracker does not support filing tickets")
+    }
     /// Checks the signature first: a bad or missing one is an error. A
     /// signed request with no delivery ID is an error too. A redelivery
     /// parses the same again: the adapter keeps no IDs. A signed request
