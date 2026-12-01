@@ -891,3 +891,26 @@ fn the_cli_exits_3_on_a_refused_change() {
     assert_eq!(out.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&out.stderr).contains("refused: billing.InvoiceIssued"));
 }
+
+#[test]
+fn path_globs_match_whole_segments() {
+    use kod_domain::matches;
+    assert!(matches("crates/billing/**", "crates/billing/src/lib.rs"));
+    assert!(matches("crates/billing/**", "crates/billing"));
+    assert!(!matches(
+        "crates/billing/**",
+        "crates/billing-api/src/lib.rs"
+    ));
+    assert!(matches("docs/**", "docs/domain/context-map.yaml"));
+    assert!(matches("Cargo.lock", "Cargo.lock"));
+    assert!(!matches("Cargo.lock", "crates/x/Cargo.lock"));
+    assert!(matches("crates/*/Cargo.toml", "crates/billing/Cargo.toml"));
+    assert!(!matches(
+        "crates/*/Cargo.toml",
+        "crates/billing/src/Cargo.toml"
+    ));
+    let d = base();
+    assert_eq!(d.owner_of("crates/billing/src/lib.rs"), Some("billing"));
+    assert_eq!(d.owner_of("crates/other/x.rs"), None);
+    assert!(d.shared("docs/brief.md") && d.shared("Cargo.lock"));
+}

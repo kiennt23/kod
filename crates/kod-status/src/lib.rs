@@ -423,6 +423,7 @@ pub fn compute(records: &Records, story: &str) -> Result<View> {
                         |name| match current.get(name).map(|c| c.conclusion) {
                             Some(Conclusion::Success) => Status::Approved,
                             Some(Conclusion::Failure) => Status::Blocked,
+                            Some(Conclusion::Neutral) => Status::Approved,
                             Some(Conclusion::Pending) => Status::InProgress,
                             None => Status::Unknown,
                         },
@@ -466,6 +467,7 @@ pub fn compute(records: &Records, story: &str) -> Result<View> {
                     current.get(name).map_or("unknown", |c| match c.conclusion {
                         Conclusion::Success => "success",
                         Conclusion::Failure => "failure",
+                        Conclusion::Neutral => "neutral",
                         Conclusion::Pending => "pending",
                     })
                 ));

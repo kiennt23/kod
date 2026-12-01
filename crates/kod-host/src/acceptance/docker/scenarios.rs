@@ -539,6 +539,7 @@ pub fn approval_refresh(c: &Ctx) -> Result<Checks> {
         protect_all: true,
         protected: vec![],
         codeowners: vec!["kiennt23".into()],
+        enforce: vec![],
     };
     let head_a = "a".repeat(40);
     let head_b = "b".repeat(40);

@@ -1,5 +1,6 @@
 //! Trusted gates. Adapters supply authoritative records; no decision reads
 //! PR-authored evidence, configuration, scanner output files or CODEOWNERS.
+pub mod advisory;
 pub mod github;
 pub mod records;
 pub mod scanner;
@@ -135,6 +136,8 @@ pub enum Conclusion {
     Pending,
     Success,
     Failure,
+    /// An advisory check's finding: reported, never blocking.
+    Neutral,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,11 +210,38 @@ pub struct Config {
     pub protect_all: bool,
     pub protected: Vec<String>,
     pub codeowners: Vec<String>,
+    /// Advisory checks (`advisory::ADVISORY`) whose findings fail instead of reporting
+    /// neutral. Add them to the ruleset's required checks as well to block merges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub enforce: Vec<String>,
+}
+
+impl Config {
+    /// Every check this configuration reports: the required ones, then the advisory ones.
+    pub fn reported() -> impl Iterator<Item = &'static str> {
+        CHECKS.into_iter().chain(advisory::ADVISORY)
+    }
+
+    /// How an advisory check's finding concludes.
+    fn finding(&self, name: &str) -> Conclusion {
+        if self.enforce.iter().any(|e| e == name) {
+            Conclusion::Failure
+        } else {
+            Conclusion::Neutral
+        }
+    }
 }
 
 impl Config {
     pub fn validate(&self) -> Result<()> {
         validate_repo(&self.repo)?;
+        if self
+            .enforce
+            .iter()
+            .any(|e| !advisory::ADVISORY.contains(&e.as_str()))
+        {
+            bail!("enforce names only advisory checks");
+        }
         if self.codeowners.is_empty() || self.codeowners.iter().any(|s| !login(s)) {
             bail!("codeowners must contain resolved human logins");
         }
@@ -431,8 +461,13 @@ impl Gates<'_> {
                     "repo": self.config.repo, "sha": target, "error": kod_audit::redact::redact(&format!("{error:#}"))})) {
                     reporting_errors.push(format!("recording evaluation failure: {audit_error:#}"));
                 }
-                for name in CHECKS {
-                    if let Err(report_error) = self.report(target, &Check { name: name.into(), conclusion: Conclusion::Failure, summary: "Gate infrastructure or authoritative records unavailable; retry required".into() }) {
+                for name in Config::reported() {
+                    let conclusion = if CHECKS.contains(&name) {
+                        Conclusion::Failure
+                    } else {
+                        self.config.finding(name)
+                    };
+                    if let Err(report_error) = self.report(target, &Check { name: name.into(), conclusion, summary: "Gate infrastructure or authoritative records unavailable; retry required".into() }) {
                         reporting_errors.push(format!("{name}: {report_error:#}"));
                     }
                 }
@@ -512,6 +547,27 @@ impl Gates<'_> {
             outcome("protected-paths", protected),
             outcome("domain-contract", domain_contract(self.forge, &pr)),
         ];
+        let advisory = advisory::Inputs::load(self.forge, &pr, &issue);
+        for (name, check) in [
+            (
+                "context-scope",
+                advisory::context_scope as fn(&advisory::Inputs) -> Result<()>,
+            ),
+            ("context-boundaries", advisory::context_boundaries),
+            ("domain-terms", advisory::domain_terms),
+        ] {
+            let result = match &advisory {
+                Ok(inputs) => check(inputs),
+                Err(e) => Err(anyhow::anyhow!(
+                    "the domain model at the head can't be read: {e:#}"
+                )),
+            };
+            let mut c = outcome(name, result);
+            if c.conclusion == Conclusion::Failure {
+                c.conclusion = self.config.finding(name);
+            }
+            checks.push(c);
+        }
         for name in &CHECKS[4..] {
             self.audit.append(RUN_AUDIT, &json!({"kind": "gate_scan", "repo": e.repo, "sha": target, "name": name,
                 "run": e.run, "policy_version": self.policy.version(), "runner_config_version": e.runner_config_version,
@@ -600,7 +656,7 @@ pub fn invalidate(
 ) -> Result<()> {
     config.validate()?;
     validate_sha(target)?;
-    for name in CHECKS {
+    for name in Config::reported() {
         report(
             config,
             audit,

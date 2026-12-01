@@ -291,7 +291,7 @@ impl Forge for GitHub {
 
     fn report(&self, sha: &str, check: &Check) -> Result<()> {
         validate_sha(sha)?;
-        if !crate::CHECKS.contains(&check.name.as_str()) {
+        if !crate::Config::reported().any(|n| n == check.name) {
             bail!("unknown check");
         }
         let key = (sha.to_owned(), check.name.clone());
@@ -304,9 +304,13 @@ impl Forge for GitHub {
                 json!({"name": check.name, "head_sha": sha, "status": "in_progress",
                 "output": {"title": check.name, "summary": check.summary}})
             }
-            Conclusion::Success | Conclusion::Failure => {
+            Conclusion::Success | Conclusion::Failure | Conclusion::Neutral => {
                 json!({"name": check.name, "status": "completed",
-                "conclusion": if check.conclusion == Conclusion::Success {"success"} else {"failure"},
+                "conclusion": match check.conclusion {
+                    Conclusion::Success => "success",
+                    Conclusion::Neutral => "neutral",
+                    _ => "failure",
+                },
                 "output": {"title": check.name, "summary": check.summary}})
             }
         };
@@ -318,7 +322,7 @@ impl Forge for GitHub {
                     .context("GitHub returned no check ID")?;
                 ids.insert(key, id);
             }
-            Conclusion::Success | Conclusion::Failure => {
+            Conclusion::Success | Conclusion::Failure | Conclusion::Neutral => {
                 let id = ids
                     .get(&key)
                     .context("check must be started before completion")?;
