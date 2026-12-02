@@ -5,6 +5,7 @@ pub mod bootstrap;
 pub mod chatgpt;
 pub mod config;
 pub mod deadlines;
+pub mod drift;
 pub mod init;
 pub mod production;
 pub mod records;

@@ -848,7 +848,7 @@ pub async fn serve_refreshing_from(
             .map_err(|e| anyhow::anyhow!("refresh start panicked: {e}"))
             .and_then(|r| r)
     };
-    let (refresher, adopter) = match refresh {
+    let (refresher, adopter, watcher) = match refresh {
         Ok(r) => r,
         Err(e) => {
             return match service.shutdown().await {
@@ -860,6 +860,9 @@ pub async fn serve_refreshing_from(
     term.await;
     refresher.stop();
     adopter.stop();
+    if let Some(w) = watcher {
+        w.stop();
+    }
     service.shutdown().await
 }
 
@@ -868,7 +871,12 @@ fn start_refresh(
     parts: &Parts,
     tracker: Arc<kod_tracker::github::GitHub>,
     origin: &AdapterOrigin,
-) -> Result<(crate::refresh::Refresher, crate::bootstrap::Adopter)> {
+) -> Result<(
+    crate::refresh::Refresher,
+    crate::bootstrap::Adopter,
+    Option<crate::drift::Watcher>,
+)> {
+    let notices: Arc<dyn crate::drift::Notices> = tracker.clone();
     let dir = private_subdir(&config.paths.credential_dir.join("refresh"))?;
     let adoption = Arc::new(origin.open(
         config,
@@ -914,7 +922,17 @@ fn start_refresh(
         adoption,
         crate::deadlines::BOOTSTRAP,
     );
-    Ok((refresher, adopter))
+    // Drift is watched on a real host only: not against the loopback fixture, and not during a
+    // live acceptance run, which must not file issues of its own.
+    let watcher = matches!(origin, AdapterOrigin::Production(None)).then(|| {
+        crate::drift::Watcher::spawn(
+            config.clone(),
+            crate::init::GITHUB_API.into(),
+            notices,
+            crate::deadlines::DRIFT,
+        )
+    });
+    Ok((refresher, adopter, watcher))
 }
 
 /// What `prepare` hands to the service: the validated config, the instance lock and the caller's extra.

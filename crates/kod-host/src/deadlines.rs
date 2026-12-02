@@ -8,3 +8,5 @@ pub const RECONCILE: Duration = Duration::from_millis(30000);
 pub const SOURCE: Duration = Duration::from_millis(10000);
 pub const SETUP_WAIT: Duration = Duration::from_millis(2000);
 pub const BOOTSTRAP: Duration = Duration::from_millis(120000);
+/// How often `serve` compares the repository's protection settings with what kod needs.
+pub const DRIFT: Duration = Duration::from_millis(600000);

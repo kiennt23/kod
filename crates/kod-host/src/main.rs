@@ -27,6 +27,18 @@ enum Command {
     },
     #[command(subcommand)]
     Chatgpt(Chatgpt),
+    /// Compare the repository's protection rulesets and settings with what this kod needs.
+    /// `serve` does the same every 10 minutes and keeps a `kod:drift` issue with the fix.
+    Drift {
+        #[arg(long)]
+        config: PathBuf,
+        /// Offer to apply each fix with the GitHub CLI, signed in as you (needs admin rights).
+        #[arg(long)]
+        fix: bool,
+        /// With --fix, apply every fix without asking.
+        #[arg(long, requires = "fix")]
+        yes: bool,
+    },
     /// Set up this host: a few questions, working defaults for the rest, then a check.
     Init {
         /// The configuration file to write. Run again on an existing file to fill in what is missing.
@@ -201,6 +213,20 @@ fn main() -> Result<()> {
                 println!("  {line}");
             }
             Ok(())
+        }
+        Command::Drift { config, fix, yes } => {
+            let c = kod_host::config::FsConfig::parse(&config)?;
+            let options = kod_host::drift::Options {
+                fix,
+                yes,
+                ..Default::default()
+            };
+            wizard_exit(kod_host::drift::run(
+                &c,
+                &options,
+                std::io::stdin().lock(),
+                std::io::stdout(),
+            ))
         }
         Command::Init { config, advanced } => wizard_exit(kod_host::init::run(
             &config,

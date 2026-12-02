@@ -209,6 +209,12 @@ gh api --method POST repos/<owner>/<repo>/rulesets --input ruleset.json
 gh api --method PATCH repos/<owner>/<repo> --input gates/repository-settings.json
 ```
 
+After a kod upgrade adds a check or rule, the installed ruleset is out of
+date. `kod-host serve` notices within 10 minutes and opens a `kod:drift`
+issue with the exact update; `kod-host drift --config <file> --fix` applies
+it with your own `gh` login, keeping the enforcement you chose (see
+[kod-host runbook](kod-host-runbook.md#drift)).
+
 Do not set its enforcement to active until the gate host, event ingester,
 package egress policy and independent reviewer topology pass connected
 acceptance. After activation, verify the active rules through GitHub's API

@@ -261,3 +261,100 @@ pub fn open_run_heads(
     let _ = api.call(reqwest::Method::DELETE, "/installation/token", &token, None);
     read
 }
+
+/// The protection settings drift detection compares (`crate::drift`): the full rules of the
+/// guard ruleset and of every ruleset named `kod-gates`, and the repository itself. Read with a
+/// short-lived token limited to `repo` and `metadata: read`, revoked at the end. Any failed read
+/// is an error, so drift is never reported from a partial read.
+pub fn protection(
+    base: &str,
+    app_id: u64,
+    key: &Path,
+    repo: &str,
+    installation: u64,
+    guard: u64,
+) -> Result<crate::drift::Observed> {
+    let app = kod_tool_gateway::github::AppCredentials {
+        app_id,
+        private_key: key.to_path_buf(),
+    };
+    let jwt = app
+        .jwt(chrono::Utc::now().timestamp())
+        .map_err(|_| anyhow::anyhow!("the App key could not be read"))?;
+    let jwt = format!("Bearer {}", jwt.expose());
+    let api = Api {
+        base: base.trim_end_matches('/').to_string(),
+        http: reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()?,
+    };
+    let name = repo.split_once('/').map(|(_, n)| n).unwrap_or(repo);
+    let (status, body) = api.call(
+        reqwest::Method::POST,
+        &format!("/app/installations/{installation}/access_tokens"),
+        &jwt,
+        Some(json!({"repositories": [name], "permissions": {"metadata": "read"}})),
+    )?;
+    if status != 201 {
+        bail!(explain("making a read-only token", status));
+    }
+    let token = format!(
+        "token {}",
+        body["token"].as_str().context("GitHub returned no token")?
+    );
+    let read = (|| -> Result<crate::drift::Observed> {
+        let (status, repository) = api.call(
+            reqwest::Method::GET,
+            &format!("/repos/{repo}"),
+            &token,
+            None,
+        )?;
+        if status != 200 {
+            bail!(explain("reading the repository", status));
+        }
+        let mut wanted = Vec::new();
+        for page in 1..=10 {
+            let (status, body) = api.call(
+                reqwest::Method::GET,
+                &format!("/repos/{repo}/rulesets?per_page=100&page={page}"),
+                &token,
+                None,
+            )?;
+            if status != 200 {
+                bail!(explain("listing the repository's rulesets", status));
+            }
+            let listed = body.as_array().context("GitHub returned no ruleset list")?;
+            wanted.extend(
+                listed
+                    .iter()
+                    .filter(|r| {
+                        r["id"].as_u64() == Some(guard)
+                            || r["name"].as_str() == Some(crate::drift::GATES_RULESET)
+                    })
+                    .filter_map(|r| r["id"].as_u64()),
+            );
+            if listed.len() < 100 {
+                break;
+            }
+        }
+        let mut rulesets = Vec::new();
+        for id in wanted {
+            let (status, body) = api.call(
+                reqwest::Method::GET,
+                &format!("/repos/{repo}/rulesets/{id}"),
+                &token,
+                None,
+            )?;
+            if status != 200 {
+                bail!(explain("reading a ruleset", status));
+            }
+            rulesets.push(body);
+        }
+        Ok(crate::drift::Observed {
+            rulesets,
+            repository,
+        })
+    })();
+    let _ = api.call(reqwest::Method::DELETE, "/installation/token", &token, None);
+    read
+}
