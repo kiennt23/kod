@@ -158,7 +158,12 @@ async fn api(
     }
     if parts.len() == 2 {
         if method == Method::PATCH {
-            s.issues.get_mut(&n).unwrap()["state"] = body["state"].clone();
+            let issue = s.issues.get_mut(&n).unwrap();
+            for key in ["state", "body"] {
+                if !body[key].is_null() {
+                    issue[key] = body[key].clone();
+                }
+            }
         }
         return ok(s.issues[&n].clone());
     }
@@ -606,6 +611,67 @@ fn filed_tickets_carry_their_fields_and_kind_label() {
     h.store.lock().unwrap().reject_create = Some(StatusCode::UNPROCESSABLE_ENTITY);
     let error = h.github.create_ticket(&ticket).unwrap_err();
     assert_eq!(write_outcome(&error), WriteOutcome::NotApplied);
+}
+
+#[test]
+fn a_notice_is_kept_in_step_and_a_persons_close_is_respected() {
+    let h = Harness::new();
+    let notice = |body: Option<&str>| {
+        h.github
+            .notice("kod:drift", "Settings drifted", body, "Fixed now.")
+            .unwrap()
+    };
+    let issues = |n: u64| h.store.lock().unwrap().issues[&n].clone();
+    // Nothing to report and nothing open: no writes.
+    assert_eq!(notice(None), Noticed::Unchanged);
+    let key = match notice(Some("ruleset is old")) {
+        Noticed::Opened(key) => key,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(key, "acme/app#2");
+    assert_eq!(issues(2)["labels"], json!([{"name": "kod:drift"}]));
+    assert!(
+        issues(2)["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("ruleset is old")
+    );
+    // The same report again changes nothing; a new one edits the open notice.
+    assert_eq!(notice(Some("ruleset is old")), Noticed::Unchanged);
+    assert_eq!(
+        notice(Some("ruleset is older")),
+        Noticed::Updated(key.clone())
+    );
+    // A person closes it: the same report stays quiet, a new one opens a new notice.
+    h.store.lock().unwrap().issues.get_mut(&2).unwrap()["state"] = json!("closed");
+    assert_eq!(notice(Some("ruleset is older")), Noticed::Unchanged);
+    assert_eq!(
+        notice(Some("auto-merge is on")),
+        Noticed::Opened("acme/app#3".into())
+    );
+    // Fixed: the host closes it with a comment, and the same problem coming back reopens.
+    assert_eq!(notice(None), Noticed::Closed("acme/app#3".into()));
+    assert_eq!(issues(3)["state"], "closed");
+    assert_eq!(
+        h.store.lock().unwrap().comments[&3][0]["body"],
+        "Fixed now."
+    );
+    assert_eq!(notice(None), Noticed::Unchanged);
+    assert_eq!(
+        notice(Some("auto-merge is on")),
+        Noticed::Opened("acme/app#4".into())
+    );
+    // An issue a person labels by hand is not the host's notice, and markers are reserved.
+    let mut forged = issue(9);
+    forged["labels"] = json!([{"name": "kod:drift"}]);
+    h.store.lock().unwrap().issues.insert(9, forged);
+    assert_eq!(notice(Some("auto-merge is on")), Noticed::Unchanged);
+    assert!(
+        h.github
+            .notice("kod:drift", "t", Some("<!-- kod:issue -->"), "")
+            .is_err()
+    );
+    assert!(h.github.notice("drift", "t", None, "").is_err());
 }
 
 #[test]

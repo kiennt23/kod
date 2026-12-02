@@ -1011,6 +1011,9 @@ impl Tracker for GitHub {
     }
 }
 
+#[path = "github_notice.rs"]
+mod notice;
+pub use notice::Noticed;
 #[path = "github_poll.rs"]
 mod poll;
 

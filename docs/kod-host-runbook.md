@@ -11,6 +11,7 @@
 | `kod-host chatgpt login --config <file>` | Signs in with ChatGPT for a config whose `model.provider` is `chatgpt`, and saves the sign-in to `model.api_key_file`. Run it again if the sign-in ends. See the [LLM gateway runbook](llm-gateway-runbook.md#chatgpt-plan). |
 | `kod-host check --config <file>` | Loads and validates the configuration. Prints `configuration valid` and the limits in effect (trigger, model, per-run requests, tokens and cost, sandbox size), or stops with the reason and the next step. Touches no network. |
 | `kod-host serve --config <file>` | Runs the host until SIGINT or SIGTERM. |
+| `kod-host drift --config <file> [--fix]` | Compares the repository's protection rulesets and settings with what this version of kod needs, see below. `--fix` applies each fix with your own `gh` login after showing it and asking. Exits 0 when nothing has drifted. |
 | `kod-host snapshot stage --config <file> --out <new dir> --doc design=<file> --approval-ref <ref>` | Stages approved documents and writes their manifest, see below. A domain model is staged as `--doc domain/<context>=docs/domain/<context>/model.yaml` with `--doc domain/context-map=docs/domain/context-map.yaml`; stage refuses domain documents that aren't one valid model (`kod-domain validate`). Stage compares a new model with the active one entry by entry: when the change is compatible for a context, open work in that context pinned to the older model stays current; when it breaks a context, only that context's work goes stale. Add `--breaking` to treat the change as breaking for every context. Stage refuses, even with `--breaking`, a model that removes an event another context consumes or drops one of its consumers: add a new event version and mark the old one `replaced_by` it instead. |
 | `kod-host snapshot activate --config <file> --manifest <candidate>` | Replaces the approved-document manifest, see below. |
 
@@ -99,6 +100,22 @@ When `init` or `repo add` activates the first scope note, it asks four intent qu
 - **Files the tickets once.** G1 (`KOD-BOOTSTRAP-G1`: brief and domain model, pins `scope`) and G3 (`KOD-BOOTSTRAP-G3`: design, pins `scope`, `brief` and `domain/context-map`), labelled `kod:bootstrap`, risk class low, no trigger label. Add the trigger label to start each. Admission refuses a ticket that pins a document not approved yet and names it, so G3 is refused until G1's files are active. A filing whose outcome is unknown is never repeated: the log says to check the tracker and remove that entry from the file.
 - **Approves merged documents.** For each kod run PR merged since the file was created whose ticket is `kod:bootstrap` or `kod:domain`, it stages the files the PR changed (`docs/brief.md` as `brief`, `docs/design.md` as `design`, the whole `docs/domain/` model when anything outside `storming/` changed; a domain ticket only the model) from the merge commit, approved by the policy owner or backup who approved the PR, at the merge time, with the PR link as the approval reference, then activates them as `snapshot activate` does and comments on the ticket. A PR merged without such a review, or whose model stage refuses, gets a comment saying why and is not retried; approve those files by hand with `snapshot stage` and `snapshot activate`. A read or activation error is retried on the next pass. Activation with open run PRs needs `KOD_GITHUB_TOKEN` in the host's environment, as `snapshot activate` does.
 
+## Drift
+
+A protection setting drifts when kod moves on after it was put in (an upgrade adds a required check, as `domain-contract` did) or when someone changes it by hand. Every 10 minutes `serve` reads, with a read-only (`metadata: read`) token from the App:
+
+- **The guard ruleset** (`github.product.guard_ruleset_id`): active, on every branch except `agent/*`, with one creation, update and deletion rule each and only team bypasses, as the tool gateway checks before every token. A loosened guard already stops every run; drift says why and how to put it back.
+- **The gates ruleset**, the one named `kod-gates`, once installed: every check `kod-gates` requires today, each advisory check the gates configuration `enforce`s, no check kod no longer reports, and the pull request, merge queue and other rules `kod-gates ruleset` generates for the App its checks are bound to. Its enforcement is never compared or changed: activating it is your call. Rules kod doesn't generate are kept.
+- **Auto-merge**, off, once the gates ruleset is installed (`gates/repository-settings.json`).
+
+kod's App can't change any of these. They need admin rights, and an agent's App that can rewrite its own guard is no guard. Instead `serve` keeps one tracker issue labelled `kod:drift` saying what drifted and the exact `gh api` call that fixes each, edits it when the drift changes, and closes it with a comment once the settings match. If you close it yourself, it stays closed until something new drifts. Each open, edit and close is audited as `config_drift`. Fix everything in one step on the host:
+
+```sh
+kod-host drift --config <file> --fix
+```
+
+It shows each change, asks before making it, runs it with `gh` signed in as you (a repository admin), then reads the settings again. Without `--fix` it prints the commands instead. A drift kod can't fix with one call (a deleted guard, two `kod-gates` rulesets, checks bound to different Apps) is explained in words.
+
 ## Tracker credentials
 
 The host mints its own tracker installation token from the App key: tracker repository only, `issues:write` (plus implicit `metadata:read`), never the publish token. It lives in `credential_dir/tracker` (mode 0700, files 0600), is renewed five minutes before expiry and is revoked on exit. The installation identity is validated before use. Keep the publish credentials in a different directory.
@@ -129,6 +146,7 @@ These are deliberate. They show up as a missing or stale status comment, not as 
 | Kill switch during an outage | Still works: it bypasses policy and audit. |
 | Status comment stale | Check for `status_refresh_blocked` in the audit log, then the limits above. |
 | Bootstrap tickets not filed, or merged documents not approved | Look for `bootstrap:` lines in the host log. Tickets are filed only after init asked and a scope note is active; documents only from PRs merged after `<audit_db>.bootstrap.json` was created, with an approving review from the owner or backup. |
+| A `kod:drift` issue opened | A protection setting no longer matches this version of kod. Run `kod-host drift --config <file> --fix` as a repository admin; kod closes the issue on its next check. `drift:` lines in the host log show read errors. |
 | Old run token returns 401 after restart | Expected; tokens do not survive a restart and runs do not resume. |
 
 ## Owner steps that remain
