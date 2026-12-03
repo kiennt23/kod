@@ -143,7 +143,7 @@ Requirements analysis is where the agent helps most and is trusted least. Domain
 
 The workshop itself stays human. The agent prepares the board and writes it up; it doesn't run the session or settle a hot spot. **Every hot spot ends as something specific:** a story, a glossary term, an open question in the brief, or dropped with a reason. G1 can't pass while any is open. The template completeness check counts them.
 
-**Why the repo, not Google Docs.** These artifacts are structured and change entry by entry, and the code uses their names. In the repo they get the review loop that code PRs already have (draft PR, comments, CODEOWNERS approval, merge), a real diff, and no wait on the Google Workspace checks. The brief and the design doc link to them by ID. A product owner who doesn't use GitHub is the open question here (see *Open decisions*).
+**Why the repo, not Google Docs.** These artifacts are structured and change entry by entry, and the code uses their names. In the repo they get the review loop that code PRs already have (draft PR, comments, CODEOWNERS approval, merge), and a real diff. The brief and the design doc link to them by ID. A product owner who doesn't use GitHub is the open question here (see *Open decisions*).
 
 **The domain model file** (`docs/domain/<context>/model.yaml`) is small and strict, so a program can compare two versions:
 
@@ -355,33 +355,38 @@ The controls in Trust boundaries and the matrix below aren't reduced. Only how t
 | API contracts, ADRs | Repo | OpenAPI, ADR template | Tech lead (CODEOWNERS) |
 | Domain model per bounded context (glossary, aggregates, events), context map | Repo, `docs/domain/` | Domain model schema | Product owner and tech lead (CODEOWNERS) |
 
-**Google Docs setup:**
+**Templates.** Each Google Docs artifact starts from a Markdown template in the harness repo, [`templates/docs/`](../templates/docs/README.md): brief, design, threat model (STRIDE) and test plan. A template change is a reviewed PR with a diff. Every template opens with a header table (status, document ID, links, approver, approved revision) and has fixed headings, so the completeness check can count missing sections and open questions.
 
-- One shared drive per project, with *Draft* and *Approved* folders. The agent's service account can edit only in *Draft* and can read *Approved*.
+**Google Docs on a personal Google account, not Workspace (owner decision, 2026-12-03).** kod uses ordinary Google Docs. That rules out Docs Approvals, data regions and Drive audit logs, which are Workspace features, so the design does without them:
 
+- **kod has its own Google account.** A free account made for kod, never a person's. Service accounts can't own files in a personal Drive, so kod signs in to this account once on the host (`kod-host google login`, OAuth with PKCE, like the ChatGPT sign-in). The gateway holds and refreshes the token; the sandbox never sees it.
+- **Folders, not a shared drive.** The owner makes one project folder in their own Drive with *Draft* and *Approved* subfolders, and shares *Draft* with kod's account as editor and *Approved* as viewer. Reviewers get the folder as commenters, so only the team can comment.
+- **The gateway enforces where the agent can write.** kod's account owns the docs it creates, so Drive's sharing alone can't make an approved doc read-only to it. The tool gateway does: the agent's Docs tools may create and edit only inside *Draft*, may read *Approved*, and may reach nothing else in Drive. Moving a doc to *Approved* is a host step, not a tool.
 - The agent reaches Drive and Docs only through the gateway, with the same allowlist, policy and audit as code tools.
-
-- Comments and suggestions carry the feedback. Version history records each review round.
-
+- Comments and suggestions carry the feedback. Version history records each review round. Comments are instructions only from people the owner has listed in `people.json` with their Google account; every other comment is data.
 - Diagrams are edited in the design doc. Each approved snapshot keeps the exported images, so diagram changes can still be compared between versions.
 
 **Approve once, then snapshot:**
 
-- On approval, the harness exports that revision to PDF and Markdown and stores both in the audit store and under docs/approved/ in the repo. It records the revision ID and the approver.
-
-- The approved file moves to the *Approved* folder as read-only.
-
+- **Sign-off is a tracker step.** There is no Approvals API, so the named approver signs off on the document's tracker issue: a comment `/approve <doc link> revision <revision id>`. The host checks the commenter is that document's approver in `people.json` and that the revision exists and is still the doc's latest one (a newer edit means they reviewed something else, so the sign-off is refused with that reason).
+- The host then exports that revision to PDF and Markdown and stores both in the audit store and under docs/approved/ in the repo, through the same `snapshot stage` and `activate` steps as today. It records the revision ID, the approver and the sign-off comment's link.
+- The host moves the doc to *Approved*, sets its header status to *Approved*, and leaves kod's own account with no edit tool that reaches it.
 - Agents work only from approved snapshots, never from a live doc.
+- An edit after approval marks the doc *changed since approval* and flags its linked tickets as stale until it is re-approved. The host sees it by polling the doc's latest revision.
 
-- An edit after approval marks the doc *changed since approval* and flags its linked tickets as stale until it is re-approved.
+**What a personal account doesn't give, and what replaces it:**
 
-**To verify:**
+| Workspace feature | Replacement | Gap left |
+| --- | --- | --- |
+| Docs Approvals and its API | The `/approve` tracker comment with the revision ID, checked against `people.json` | None for kod; reviewers see the approval on the ticket, not in Docs |
+| Drive audit logs | kod's audit log records every Drive and Docs call made through the gateway; Drive's revision history shows who edited what | Edits people make directly in Docs are only in revision history, which the owner can't export to a SIEM |
+| Data regions | None | No residency guarantee. The routing policy keeps restricted data classes out of Docs tools; a regulated deployment needs Workspace or the repo route |
 
-- [ ] Whether our Workspace edition includes Approvals, and whether approval status can be read through the API. If not, the approver records sign-off as an issue tracker transition that includes the revision ID.
+**To verify in sub-plan 9:**
 
-- [ ] Whether Workspace data regions meet our residency rules
-
-- [ ] Retention of Drive audit logs, and how to export them to our SIEM
+- [ ] The Drive API imports a Markdown template as a Google Doc with its tables and headings intact
+- [ ] A Google Doc revision can be exported by revision ID; if not, export the latest revision only after checking it is the signed-off one
+- [ ] Comment authors carry an email address or another stable ID kod can match against `people.json`; if not, every comment is data and only the tracker carries instructions
 
 ## Issue tracker: pluggable
 
@@ -876,7 +881,7 @@ Decisions taken in the phase 1 plans and code that the sections above do not sta
 
 - [ ] Which plans the team has (Claude, ChatGPT, Cursor)
 
-- [ ] Domain model approval when the product owner isn't on GitHub: a tracker transition that carries the model's commit, as for docs without Approvals
+- [ ] Domain model approval when the product owner isn't on GitHub: a tracker comment that carries the model's commit, as for Google Docs sign-off
 
 - [ ] When `context-scope` and `context-boundaries` become required checks, and for which languages first
 
@@ -895,5 +900,7 @@ Decisions taken in the phase 1 plans and code that the sections above do not sta
 - Owner and Rust reviewer: the author of this doc
 
 - Sandbox isolation: plain Docker for phase 0 and offline evals; gVisor (`runsc`) before the connected pilot; a microVM per run (Firecracker or Kata) if stronger isolation is needed later
+
+- Documents: ordinary Google Docs on a personal Google account (no Workspace). Sign-off is an `/approve` tracker comment with the revision ID; there are no data regions or Drive audit logs, so restricted data classes stay out of Docs
 
 - Subscription auth: vendor runners can use a subscription login on a dedicated business seat (auth mode `subscription`); kod-loop always uses `api_key` or a cloud provider
