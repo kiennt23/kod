@@ -4,6 +4,18 @@ use std::path::{Path, PathBuf};
 mod files;
 mod validate;
 pub use files::{private_file, read_local, read_private};
+/// The config file kod-host uses when neither `--config` nor `KOD_CONFIG` names one:
+/// `$XDG_CONFIG_HOME/kod/config.json`, else `~/.config/kod/config.json`.
+pub fn default_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    match base {
+        Some(base) => base.join("kod").join("config.json"),
+        None => PathBuf::from("kod-config.json"),
+    }
+}
 pub fn strict_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     let text = std::str::from_utf8(bytes).context("configuration must be UTF-8")?;
     let value = kod_tracker::parse_json_unique(text)

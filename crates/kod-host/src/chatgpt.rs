@@ -361,6 +361,14 @@ pub fn open_browser(url: &str) {
         .spawn();
 }
 
+/// Whether a config's model uses a ChatGPT plan (`model.provider` is "chatgpt").
+pub fn uses_chatgpt(config: &Path) -> Result<bool> {
+    let text =
+        std::fs::read_to_string(config).with_context(|| format!("reading {}", config.display()))?;
+    let v: Value = serde_json::from_str(&text).context("the config is not JSON")?;
+    Ok(v["model"]["provider"] == "chatgpt")
+}
+
 /// The sign-in file a config names: `model.api_key_file`, relative to the
 /// config's directory when it is not absolute.
 pub fn login_file(config: &Path) -> Result<std::path::PathBuf> {
@@ -369,7 +377,7 @@ pub fn login_file(config: &Path) -> Result<std::path::PathBuf> {
     let v: Value = serde_json::from_str(&text).context("the config is not JSON")?;
     if v["model"]["provider"] != "chatgpt" {
         bail!(
-            "model.provider is not \"chatgpt\" in {}; run kod-host init to choose the ChatGPT plan",
+            "model.provider is not \"chatgpt\" in {}; run kod-host chatgpt login in a terminal to switch it",
             config.display()
         );
     }

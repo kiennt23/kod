@@ -75,3 +75,36 @@ fn malformed_config_and_evidence_failure_are_sanitized_blocked_exits() {
     assert_eq!(output.status.code(), Some(2));
     assert!(!String::from_utf8_lossy(&output.stderr).contains("planted-secret-token"));
 }
+#[test]
+fn the_config_comes_from_the_flag_then_kod_config_then_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let named = |c: &mut Command| {
+        let out = c
+            .env("HOME", &home)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("RUST_BACKTRACE")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    // Nothing given: the default under the home directory.
+    let err = named(binary().args(["check"]).env_remove("KOD_CONFIG"));
+    assert!(
+        err.contains(&format!(
+            "no config file at {}",
+            home.join(".config/kod/config.json").display()
+        )),
+        "{err}"
+    );
+    // KOD_CONFIG wins over the default, and --config over both.
+    let err = named(binary().args(["check"]).env("KOD_CONFIG", "/env/kod.json"));
+    assert!(err.contains("no config file at /env/kod.json"), "{err}");
+    let err = named(
+        binary()
+            .args(["check", "--config", "/flag/kod.json"])
+            .env("KOD_CONFIG", "/env/kod.json"),
+    );
+    assert!(err.contains("no config file at /flag/kod.json"), "{err}");
+}

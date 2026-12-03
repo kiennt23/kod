@@ -9,7 +9,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     Accept {
-        #[arg(long)]
+        #[arg(long, env = "KOD_CONFIG", default_value_os_t = kod_host::config::default_path())]
         config: PathBuf,
         #[arg(long)]
         evidence: PathBuf,
@@ -22,7 +22,7 @@ enum Command {
         test_api: Option<String>,
     },
     Check {
-        #[arg(long)]
+        #[arg(long, env = "KOD_CONFIG", default_value_os_t = kod_host::config::default_path())]
         config: PathBuf,
     },
     #[command(subcommand)]
@@ -30,7 +30,7 @@ enum Command {
     /// Compare the repository's protection rulesets and settings with what this kod needs.
     /// `serve` does the same every 10 minutes and keeps a `kod:drift` issue with the fix.
     Drift {
-        #[arg(long)]
+        #[arg(long, env = "KOD_CONFIG", default_value_os_t = kod_host::config::default_path())]
         config: PathBuf,
         /// Offer to apply each fix with the GitHub CLI, signed in as you (needs admin rights).
         #[arg(long)]
@@ -42,7 +42,7 @@ enum Command {
     /// Set up this host: a few questions, working defaults for the rest, then a check.
     Init {
         /// The configuration file to write. Run again on an existing file to fill in what is missing.
-        #[arg(long)]
+        #[arg(long, env = "KOD_CONFIG", default_value_os_t = kod_host::config::default_path())]
         config: PathBuf,
         /// Show and change every setting, not only the ones without a default.
         #[arg(long)]
@@ -51,7 +51,7 @@ enum Command {
     #[command(subcommand)]
     Repo(Repo),
     Serve {
-        #[arg(long)]
+        #[arg(long, env = "KOD_CONFIG", default_value_os_t = kod_host::config::default_path())]
         config: PathBuf,
         /// Live acceptance only (started by `accept --mode live`): reserve every model request
         /// against the suite caps, counting what runs after this sequence already charged, and
@@ -69,8 +69,9 @@ enum Command {
 #[derive(Subcommand)]
 enum Chatgpt {
     /// Sign in with ChatGPT so the gateway can use your ChatGPT plan; run again to sign in anew.
+    /// On a config that uses another provider, it offers to switch the config first.
     Login {
-        #[arg(long)]
+        #[arg(long, env = "KOD_CONFIG", default_value_os_t = kod_host::config::default_path())]
         config: PathBuf,
     },
 }
@@ -78,7 +79,7 @@ enum Chatgpt {
 enum Repo {
     /// Connect the GitHub repository this host works on; its ids are looked up with the App key.
     Add {
-        #[arg(long)]
+        #[arg(long, env = "KOD_CONFIG", default_value_os_t = kod_host::config::default_path())]
         config: PathBuf,
         /// Show every value, not only the ones that could not be looked up.
         #[arg(long)]
@@ -112,7 +113,7 @@ fn wizard_exit(result: Result<bool>) -> ! {
 enum Snapshot {
     /// Stage approved documents into a new directory, with the manifest written for you.
     Stage {
-        #[arg(long)]
+        #[arg(long, env = "KOD_CONFIG", default_value_os_t = kod_host::config::default_path())]
         config: PathBuf,
         /// A new, empty directory for the staged snapshot.
         #[arg(long)]
@@ -137,14 +138,38 @@ enum Snapshot {
     },
     /// Publish a staged snapshot. The gate App is needed only when kod has open pull requests.
     Activate {
-        #[arg(long)]
+        #[arg(long, env = "KOD_CONFIG", default_value_os_t = kod_host::config::default_path())]
         config: PathBuf,
         #[arg(long)]
         manifest: PathBuf,
     },
 }
+impl Command {
+    /// The config file a command reads; `init` writes one, so it has none to require.
+    fn config(&self) -> Option<&PathBuf> {
+        match self {
+            Command::Init { .. } => None,
+            Command::Accept { config, .. }
+            | Command::Check { config }
+            | Command::Drift { config, .. }
+            | Command::Serve { config, .. }
+            | Command::Chatgpt(Chatgpt::Login { config })
+            | Command::Repo(Repo::Add { config, .. })
+            | Command::Snapshot(Snapshot::Stage { config, .. })
+            | Command::Snapshot(Snapshot::Activate { config, .. }) => Some(config),
+        }
+    }
+}
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    let command = Cli::parse().command;
+    if let Some(config) = command.config().filter(|c| !c.exists()) {
+        eprintln!(
+            "no config file at {}: run kod-host init to create it, or name yours with --config or the KOD_CONFIG environment variable",
+            config.display()
+        );
+        std::process::exit(2);
+    }
+    match command {
         Command::Accept {
             config,
             evidence,
@@ -235,6 +260,15 @@ fn main() -> Result<()> {
             wizard_options(advanced),
         )),
         Command::Chatgpt(Chatgpt::Login { config }) => {
+            if !kod_host::chatgpt::uses_chatgpt(&config)? {
+                // Another provider: offer to switch the config, which signs in on the way.
+                wizard_exit(kod_host::init::chatgpt_switch(
+                    &config,
+                    std::io::stdin().lock(),
+                    std::io::stdout(),
+                    wizard_options(false),
+                ))
+            }
             let file = kod_host::chatgpt::login_file(&config)?;
             kod_host::chatgpt::login_to(
                 &file,
