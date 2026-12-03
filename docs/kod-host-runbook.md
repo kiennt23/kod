@@ -8,7 +8,7 @@
 | --- | --- |
 | `kod-host init --config <file>` | Sets up the host: a few questions, working defaults for the rest, then a check. `--advanced` shows every value. See below. |
 | `kod-host repo add --config <file>` | Connects the GitHub repository. It can create the GitHub App for you; its ids are looked up with the App key. |
-| `kod-host chatgpt login --config <file>` | Signs in with ChatGPT for a config whose `model.provider` is `chatgpt`, and saves the sign-in to `model.api_key_file`. Run it again if the sign-in ends. See the [LLM gateway runbook](llm-gateway-runbook.md#chatgpt-plan). |
+| `kod-host chatgpt login --config <file>` | Signs in with ChatGPT and saves the sign-in to `model.api_key_file`. Run it again if the sign-in ends. On a config that uses another provider it offers to switch the model to your ChatGPT plan first, see below and the [LLM gateway runbook](llm-gateway-runbook.md#chatgpt-plan). |
 | `kod-host check --config <file>` | Loads and validates the configuration. Prints `configuration valid` and the limits in effect (trigger, model, per-run requests, tokens and cost, sandbox size), or stops with the reason and the next step. Touches no network. |
 | `kod-host serve --config <file>` | Runs the host until SIGINT or SIGTERM. |
 | `kod-host drift --config <file> [--fix]` | Compares the repository's protection rulesets and settings with what this version of kod needs, see below. `--fix` applies each fix with your own `gh` login after showing it and asking. Exits 0 when nothing has drifted. |
@@ -16,6 +16,8 @@
 | `kod-host snapshot activate --config <file> --manifest <candidate>` | Replaces the approved-document manifest, see below. |
 
 ## Config
+
+Every command takes `--config <file>`. Without it, kod-host uses the `KOD_CONFIG` environment variable, and without that `~/.config/kod/config.json` (`$XDG_CONFIG_HOME/kod/config.json` when that is set). `init` writes the default file when given no path, and prints the `export KOD_CONFIG=...` line to add to your shell profile when you name another one. A command other than `init` stops with the path it tried when the file isn't there.
 
 The quickest way to a working file is the wizard. Run it on the machine that will run `serve`, as the user that will run it, because it checks the files there:
 

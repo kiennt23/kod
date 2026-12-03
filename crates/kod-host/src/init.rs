@@ -259,6 +259,26 @@ pub fn repo_add<R: BufRead, W: Write>(
     .repo_add(&target)
 }
 
+/// `kod-host chatgpt login` on a config that uses another provider: switch its model to the
+/// ChatGPT plan. The old key and prices files are left as they are; the sign-in and the plan's
+/// zero prices go to new files beside them, so switching back is a matter of editing the config.
+pub fn chatgpt_switch<R: BufRead, W: Write>(
+    target: &Path,
+    input: R,
+    out: W,
+    options: Options,
+) -> Result<bool> {
+    let target = std::path::absolute(target)?;
+    let quiet = options.mode == Mode::Quick;
+    Wizard {
+        input,
+        out,
+        quiet,
+        options,
+    }
+    .chatgpt_switch(&target)
+}
+
 type Check<T> = Box<dyn Fn(&str) -> std::result::Result<T, String>>;
 
 impl<R: BufRead, W: Write> Wizard<R, W> {
@@ -520,6 +540,70 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         self.finish(target, &c, &plan)
     }
 
+    fn chatgpt_switch(&mut self, target: &Path) -> Result<bool> {
+        let Some(d) = Self::read_existing(target)? else {
+            bail!(
+                "{} does not exist yet: run `kod-host init --config {0}` and pick the ChatGPT plan",
+                target.display()
+            );
+        };
+        let provider = d["model"]["upstream"]
+            .as_str()
+            .unwrap_or("another provider");
+        self.say(format!(
+            "{} sends model requests to {provider}, not to a ChatGPT plan.",
+            target.display()
+        ))?;
+        if !self.ask_yes("Switch it to your ChatGPT plan?", true)? {
+            self.say("Nothing was changed.")?;
+            return Ok(false);
+        }
+        let beside = |pointer: &str, name: &str| -> Result<PathBuf> {
+            Ok(path(&d, pointer)
+                .with_context(|| format!("the config has no {}", key(pointer)))?
+                .with_file_name(name))
+        };
+        let key_path = beside("/model/api_key_file", "chatgpt.json")?;
+        let prices_path = beside("/model/prices", "chatgpt-prices.json")?;
+        let policy = path(&d, "/paths/policy_dir").unwrap_or_default();
+        let mut c = d.clone();
+        put(
+            &mut c,
+            "/model/api_key_file",
+            json!(key_path.display().to_string()),
+        );
+        put(
+            &mut c,
+            "/model/prices",
+            json!(prices_path.display().to_string()),
+        );
+        let mut plan = Plan::default();
+        self.chatgpt(&mut c, &policy, &key_path, &prices_path, &mut plan)?;
+        if prices_path.exists() {
+            // A sign-in from an earlier switch: make sure the chosen model is priced.
+            let id = c["model"]["selected_model"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let mut prices: Value = serde_json::from_slice(&std::fs::read(&prices_path)?)
+                .with_context(|| format!("{} is not valid JSON", prices_path.display()))?;
+            if prices.get(&id).is_none() {
+                put(
+                    &mut prices,
+                    &format!("/{id}"),
+                    json!({"input": 0, "output": 0, "cache_write": 0, "cache_read": 0}),
+                );
+                std::fs::write(&prices_path, serde_json::to_string_pretty(&prices)? + "\n")?;
+            }
+        }
+        self.say(format!(
+            "The old key and prices stay in {} and {}.",
+            d["model"]["api_key_file"].as_str().unwrap_or_default(),
+            d["model"]["prices"].as_str().unwrap_or_default()
+        ))?;
+        self.finish(target, &c, &plan)
+    }
+
     /// Review, write, create the supporting files, list what is left, then check.
     fn finish(&mut self, target: &Path, c: &Value, plan: &Plan) -> Result<bool> {
         let text = serde_json::to_string_pretty(c)? + "\n";
@@ -537,6 +621,9 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         }
         write_config(target, text.as_bytes())?;
         self.say(format!("Wrote {} (mode 0600).", target.display()))?;
+        if let Some(tip) = remember_tip(target) {
+            self.say(tip)?;
+        }
         self.directories(c)?;
         let notes = self.generate(c, plan)?;
         self.first_snapshot(target)?;
@@ -2330,6 +2417,20 @@ fn secret_pointers(c: &Value) -> Vec<&'static str> {
     v
 }
 
+/// How to let later commands find a config without `--config`, unless they already do.
+fn remember_tip(target: &Path) -> Option<String> {
+    let found = std::env::var_os("KOD_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(crate::config::default_path);
+    let same = |a: &Path| std::path::absolute(a).is_ok_and(|a| a == target);
+    (!same(&found)).then(|| {
+        format!(
+            "kod-host looks for {} when --config is not given. To use this file instead, add\n  export KOD_CONFIG={}\nto your shell profile.",
+            found.display(),
+            target.display()
+        )
+    })
+}
 fn key(pointer: &str) -> &str {
     pointer
         .trim_start_matches('/')

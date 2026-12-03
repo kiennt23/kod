@@ -265,3 +265,59 @@ fn the_login_file_comes_from_a_chatgpt_config() {
     fs::write(&cfg, r#"{"model": {"api_key_file": "/x"}}"#).unwrap();
     assert!(kod_host::chatgpt::login_file(&cfg).is_err());
 }
+
+#[test]
+fn login_switches_a_config_from_another_provider() {
+    let (base, _) = openai();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(root.join("kod")).unwrap();
+    fs::set_permissions(root.join("kod"), fs::Permissions::from_mode(0o700)).unwrap();
+    let target = root.join("kod/connected.json");
+    let image = format!("kod-sandbox@sha256:{}", "a".repeat(64));
+    let options = || Options {
+        docker: "/nonexistent/docker".into(),
+        chatgpt: endpoints(&base),
+        browser,
+        ..Options::new(Mode::Quick)
+    };
+    // An Anthropic host first: provider 1, the first model, an API key, the image, no repo, write.
+    let answers = ["1", "1", "sk-ant-key", &image, "n", ""].join("\n") + "\n";
+    let mut out = Vec::new();
+    let result = kod_host::init::run(&target, answers.as_bytes(), &mut out, options());
+    let out = String::from_utf8(out).unwrap();
+    result.map_err(|e| format!("{e}\n{out}")).unwrap();
+    let kod = root.join("kod");
+    let old_key = fs::read(kod.join("secrets/model")).unwrap();
+    let old_prices = fs::read(kod.join("prices.json")).unwrap();
+
+    // Switch, sign in now, the second listed model, write.
+    let answers = ["", "", "2", ""].join("\n") + "\n";
+    let mut out = Vec::new();
+    let result = kod_host::init::chatgpt_switch(&target, answers.as_bytes(), &mut out, options());
+    let out = String::from_utf8(out).unwrap();
+    result.map_err(|e| format!("{e}\n{out}")).unwrap();
+
+    let c: Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+    let m = &c["model"];
+    assert_eq!(m["provider"], "chatgpt", "{out}");
+    assert_eq!(m["upstream"], "https://api.openai.com");
+    assert_eq!(m["allowed_paths"], "/v1/messages");
+    assert_eq!(m["selected_model"], "gpt-plan-2");
+    let saved = kod.join("secrets/chatgpt.json");
+    assert_eq!(m["api_key_file"], saved.display().to_string());
+    let creds = Credentials::parse(&fs::read_to_string(&saved).unwrap()).unwrap();
+    assert_eq!(creds.client_id, "issued-1");
+    let prices: Value =
+        serde_json::from_slice(&fs::read(kod.join("chatgpt-prices.json")).unwrap()).unwrap();
+    assert_eq!(
+        prices["gpt-plan-2"],
+        json!({"input": 0, "output": 0, "cache_write": 0, "cache_read": 0})
+    );
+    // The Anthropic key and prices are left as they were, for switching back.
+    assert_eq!(fs::read(kod.join("secrets/model")).unwrap(), old_key);
+    assert_eq!(fs::read(kod.join("prices.json")).unwrap(), old_prices);
+    kod_host::config::FsConfig::parse(&target).unwrap();
+    assert!(kod_host::chatgpt::uses_chatgpt(&target).unwrap());
+}
