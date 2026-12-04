@@ -18,7 +18,7 @@ fn auth_app_bypass_is_refused() {
     f.remote.lock().unwrap().app_bypass = true;
     let e = format!(
         "{:#}",
-        a.mint("run-1", "acme/app").err().expect("must refuse")
+        a.mint("run-1", "acme/app").expect_err("must refuse")
     );
     // The owner is told which check failed, not only that activation was refused.
     assert!(
