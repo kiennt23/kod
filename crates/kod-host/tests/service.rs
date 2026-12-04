@@ -731,3 +731,23 @@ async fn a_polling_host_serves_no_webhook_and_queues_polled_events() {
     }
     s.shutdown().await.unwrap();
 }
+
+#[test]
+fn a_dispatcher_repository_mismatch_names_both_repositories_and_the_file() {
+    let w = world();
+    let cfg = bootable(&w);
+    let product = cfg.github.product.repo.clone();
+    let mut d: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cfg.dispatcher_config).unwrap()).unwrap();
+    d["repo"] = serde_json::json!("acme/typo");
+    std::fs::write(&cfg.dispatcher_config, d.to_string()).unwrap();
+    let e = format!("{:#}", cfg.validate_local().expect_err("must refuse"));
+    for part in [
+        "acme/typo",
+        product.as_str(),
+        &cfg.dispatcher_config.display().to_string(),
+        "kod-host repo add",
+    ] {
+        assert!(e.contains(part), "{part} missing from: {e}");
+    }
+}
