@@ -107,9 +107,11 @@ impl GitHub {
             self.verify_scope(&issued.token, issued.repositories)?;
             self.protected(&issued.token)
         })();
-        if verified.is_err() {
+        if let Err(why) = verified {
             self.revoke(&r.permit.run)?;
-            anyhow::bail!("GitHub activation refused");
+            // The reason is one of the fixed checks above (never the token), and it is what the
+            // owner needs to fix: `kod-host drift` explains each and offers the change.
+            return Err(why.context("GitHub activation refused"));
         }
         r.tokens
             .iter_mut()
