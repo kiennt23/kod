@@ -176,3 +176,65 @@ fn the_wizard_leaves_project_files_alone() {
     }
     assert_eq!(std::fs::read(&path).unwrap(), body);
 }
+#[test]
+fn without_a_named_config_the_folder_picks_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(work.join("src")).unwrap();
+    let git = |args: &[&str]| {
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(&work)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "git@github.com:acme/app.git"]);
+    let run = |c: &mut Command| {
+        let out = c
+            .current_dir(work.join("src"))
+            .env("HOME", &home)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("KOD_CONFIG")
+            .env_remove("RUST_BACKTRACE")
+            .output()
+            .unwrap();
+        assert_ne!(out.status.code(), Some(0));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    // Not a project yet, and no default config: say what the folder is.
+    let err = run(binary().arg("check"));
+    assert!(err.contains("no config file at"), "{err}");
+    assert!(err.contains("this folder is acme/app on GitHub"), "{err}");
+    // Once the project file exists, the folder picks it with no flag.
+    let file = home.join(".config/kod/projects/acme--app/project.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"{}").unwrap();
+    let err = run(binary().arg("check"));
+    assert!(
+        err.contains("kod-host: project acme/app, from this folder"),
+        "{err}"
+    );
+    assert!(!err.contains("no config file"), "{err}");
+    // A named config wins and the folder is not consulted.
+    let err = run(binary().args(["check", "--config", "/named.json"]));
+    assert!(!err.contains("project acme/app"), "{err}");
+    assert!(err.contains("no config file at /named.json"), "{err}");
+    // Another folder's repository falls back to the only project, and says so.
+    git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://github.com/acme/other",
+    ]);
+    let err = run(binary().arg("check"));
+    assert!(
+        err.contains("project acme/app, the only one set up (acme/other, this folder's repository, is not a kod project)"),
+        "{err}"
+    );
+}

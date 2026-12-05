@@ -186,30 +186,55 @@ fn config_named(matches: &clap::ArgMatches) -> bool {
     m.try_get_raw("config").ok().flatten().is_some()
         && m.value_source("config") != Some(clap::parser::ValueSource::DefaultValue)
 }
-/// Resolve `--project` to its project file.
-fn select_project(cli: &mut Cli, matches: &clap::ArgMatches) -> Result<()> {
-    let Some(repo) = cli.project.as_deref() else {
-        return Ok(());
+/// Pick the config file: `--project`, else `--config` or `KOD_CONFIG`, else the current
+/// folder's project, the only project, or the default single-file config. Returns what the
+/// folder search found, when it ran.
+fn select_config(
+    cli: &mut Cli,
+    matches: &clap::ArgMatches,
+) -> Result<Option<kod_host::config::project::Found>> {
+    use kod_host::config::project;
+    let named = config_named(matches);
+    if let Some(repo) = cli.project.as_deref() {
+        anyhow::ensure!(
+            !named,
+            "give either --project or a config file (--config or KOD_CONFIG), not both"
+        );
+        anyhow::ensure!(
+            !matches!(cli.command, Command::Init { .. }),
+            "kod-host init writes a single-file config; it cannot create a project file yet"
+        );
+        *cli.command.config_mut() = project::project_path(repo)?;
+        return Ok(None);
+    }
+    // init writes the default file; it learns to propose the folder's project separately.
+    if named || matches!(cli.command, Command::Init { .. }) {
+        return Ok(None);
+    }
+    let Some(dir) = project::kod_dir() else {
+        return Ok(None);
     };
-    anyhow::ensure!(
-        !config_named(matches),
-        "give either --project or a config file (--config or KOD_CONFIG), not both"
-    );
-    anyhow::ensure!(
-        !matches!(cli.command, Command::Init { .. }),
-        "kod-host init writes a single-file config; it cannot create a project file yet"
-    );
-    let path = kod_host::config::project::project_path(repo)?;
-    *cli.command.config_mut() = path;
-    Ok(())
+    let folder = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| project::folder_repo(std::path::Path::new("git"), &cwd));
+    let found = project::find(&dir, folder, cli.command.config_mut().clone());
+    *cli.command.config_mut() = found.file().to_path_buf();
+    Ok(Some(found))
 }
 fn main() -> Result<()> {
     use clap::{CommandFactory, FromArgMatches};
+    use kod_host::config::project::Found;
     let matches = Cli::command().get_matches();
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-    if let Err(e) = select_project(&mut cli, &matches) {
-        eprintln!("{e:#}");
-        std::process::exit(2);
+    let found = match select_config(&mut cli, &matches) {
+        Ok(found) => found,
+        Err(e) => {
+            eprintln!("{e:#}");
+            std::process::exit(2);
+        }
+    };
+    if let Some(note) = found.as_ref().and_then(Found::note) {
+        eprintln!("kod-host: {note}");
     }
     let project = cli.project;
     let command = cli.command;
@@ -226,6 +251,20 @@ fn main() -> Result<()> {
             "no config file at {}: run kod-host init to create it, or name yours with --config or the KOD_CONFIG environment variable",
             config.display()
         );
+        if let Some(Found::Nothing {
+            folder, projects, ..
+        }) = &found
+        {
+            if let Some(repo) = folder {
+                eprintln!("this folder is {repo} on GitHub, which is not a kod project yet");
+            }
+            if !projects.is_empty() {
+                eprintln!(
+                    "projects set up: {}; pick one with --project owner/name or run kod-host in its folder",
+                    projects.join(", ")
+                );
+            }
+        }
         std::process::exit(2);
     }
     match command {
