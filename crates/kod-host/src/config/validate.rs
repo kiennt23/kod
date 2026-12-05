@@ -101,7 +101,11 @@ impl FsConfig {
         let dispatcher = kod_dispatcher::config::Config::parse(&dispatcher)?;
         ensure!(
             dispatcher.repo == g.product.repo,
-            "product and dispatcher repository mismatch"
+            "{} names repository {}, but github.product.repo in this config is {}: they must be \
+             the same. Set \"repo\" in {0} to {2}, or run `kod-host repo add` to rewrite both",
+            self.dispatcher_config.display(),
+            dispatcher.repo,
+            g.product.repo
         );
         ensure!(
             dispatcher.backup.is_some() == g.backup_key_file.is_some(),

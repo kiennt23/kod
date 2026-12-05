@@ -243,7 +243,10 @@ fn the_example_configuration_parses_but_does_not_validate() {
             .err()
             .expect("example must not validate")
     );
-    assert!(error.contains("configured path is missing"), "{error}");
+    assert!(
+        error.contains("configured path is missing: /srv"),
+        "{error}"
+    );
 }
 #[test]
 fn trigger_defaults_to_poll_and_polling_is_bounded() {

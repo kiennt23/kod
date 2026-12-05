@@ -16,7 +16,15 @@ fn auth_app_bypass_is_refused() {
     let a = f.adapter();
     a.register_run(f.permit()).unwrap();
     f.remote.lock().unwrap().app_bypass = true;
-    assert!(a.mint("run-1", "acme/app").is_err());
+    let e = format!(
+        "{:#}",
+        a.mint("run-1", "acme/app").expect_err("must refuse")
+    );
+    // The owner is told which check failed, not only that activation was refused.
+    assert!(
+        e.contains("GitHub activation refused: unsupported GitHub guard bypass"),
+        "{e}"
+    );
     assert_eq!(f.live(), 0);
 }
 #[test]

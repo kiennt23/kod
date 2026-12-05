@@ -22,7 +22,8 @@ pub(super) fn canonical(path: &Path) -> Result<PathBuf> {
             "path must be canonical"
         );
         prefix.push(component);
-        let metadata = std::fs::symlink_metadata(&prefix).context("configured path is missing")?;
+        let metadata = std::fs::symlink_metadata(&prefix)
+            .with_context(|| format!("configured path is missing: {}", prefix.display()))?;
         ensure!(
             !metadata.file_type().is_symlink(),
             "symlink path component refused"
