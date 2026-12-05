@@ -147,6 +147,167 @@ pub fn combine(host_file: &Path, host: Value, mut project: Value) -> Result<Valu
     Ok(merge(host, project))
 }
 
+/// The `owner/name` of a GitHub remote URL, lower-cased: `https://github.com/o/n(.git)`,
+/// `git@github.com:o/n(.git)` or `ssh://git@github.com/o/n(.git)`. Anything else is `None`.
+pub fn github_repo(url: &str) -> Option<String> {
+    let url = url.trim();
+    let rest = [
+        "https://github.com/",
+        "http://github.com/",
+        "ssh://git@github.com/",
+        "git://github.com/",
+    ]
+    .iter()
+    .find_map(|p| url.strip_prefix(p))
+    .or_else(|| url.strip_prefix("git@github.com:"))?;
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    repo_name(rest).ok()
+}
+
+/// The GitHub repository of the git checkout holding `dir`: its `origin` remote when that is on
+/// GitHub, else its only GitHub remote. `None` outside a checkout, without git, or when the
+/// remotes don't settle it.
+pub fn folder_repo(git: &Path, dir: &Path) -> Option<String> {
+    let out = std::process::Command::new(git)
+        .arg("-C")
+        .arg(dir)
+        .args(["config", "--get-regexp", r"^remote\..*\.url$"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let remotes: Vec<(&str, String)> = text
+        .lines()
+        .filter_map(|line| {
+            let (key, url) = line.split_once(' ')?;
+            let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+            Some((name, github_repo(url)?))
+        })
+        .collect();
+    if let Some((_, repo)) = remotes.iter().find(|(name, _)| *name == "origin") {
+        return Some(repo.clone());
+    }
+    let mut repos: Vec<&String> = remotes.iter().map(|(_, r)| r).collect();
+    repos.sort();
+    repos.dedup();
+    match repos.as_slice() {
+        [only] => Some((*only).clone()),
+        _ => None,
+    }
+}
+
+/// The projects with a project file under `dir`, as `(owner/name, file)`, sorted.
+pub fn registered(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir(dir.join("projects")) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, PathBuf)> = entries
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let file = e.path().join("project.json");
+            // GitHub owners never hold two hyphens in a row, so the first `--` splits the name.
+            let name = e.file_name().into_string().ok()?;
+            let (owner, repo) = name.split_once("--")?;
+            let repo = repo_name(&format!("{owner}/{repo}")).ok()?;
+            file.is_file().then_some((repo, file))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Where a command's config came from, when neither `--project`, `--config` nor `KOD_CONFIG`
+/// named one.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The project of the current folder's GitHub remote.
+    Folder { repo: String, file: PathBuf },
+    /// The only project there is; `folder` is the current folder's repository, if it has one.
+    Only {
+        repo: String,
+        file: PathBuf,
+        folder: Option<String>,
+    },
+    /// The single-file config at the default path.
+    Default {
+        file: PathBuf,
+        folder: Option<String>,
+    },
+    /// Nothing to use.
+    Nothing {
+        default: PathBuf,
+        folder: Option<String>,
+        projects: Vec<String>,
+    },
+}
+impl Found {
+    pub fn file(&self) -> &Path {
+        match self {
+            Found::Folder { file, .. } | Found::Only { file, .. } | Found::Default { file, .. } => {
+                file
+            }
+            Found::Nothing { default, .. } => default,
+        }
+    }
+    /// One line saying which config is used and why, for stderr; `None` for the default file
+    /// when the folder says nothing, which is how kod-host has always behaved.
+    pub fn note(&self) -> Option<String> {
+        let not_project = |folder: &Option<String>| {
+            folder
+                .as_ref()
+                .map(|r| format!(" ({r}, this folder's repository, is not a kod project)"))
+                .unwrap_or_default()
+        };
+        match self {
+            Found::Folder { repo, .. } => Some(format!("project {repo}, from this folder")),
+            Found::Only { repo, folder, .. } => Some(format!(
+                "project {repo}, the only one set up{}",
+                not_project(folder)
+            )),
+            Found::Default { file, folder } if folder.is_some() => {
+                Some(format!("config {}{}", file.display(), not_project(folder)))
+            }
+            Found::Default { .. } | Found::Nothing { .. } => None,
+        }
+    }
+}
+
+/// Pick the config from the folder: the folder's project, else the only project, else the
+/// single-file config at `default` if it exists.
+pub fn find(dir: &Path, folder: Option<String>, default: PathBuf) -> Found {
+    let projects = registered(dir);
+    if let Some(repo) = &folder
+        && let Some((_, file)) = projects.iter().find(|(r, _)| r == repo)
+    {
+        return Found::Folder {
+            repo: repo.clone(),
+            file: file.clone(),
+        };
+    }
+    if let [(repo, file)] = projects.as_slice() {
+        return Found::Only {
+            repo: repo.clone(),
+            file: file.clone(),
+            folder,
+        };
+    }
+    if default.exists() {
+        return Found::Default {
+            file: default,
+            folder,
+        };
+    }
+    Found::Nothing {
+        default,
+        folder,
+        projects: projects.into_iter().map(|(r, _)| r).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +365,137 @@ mod tests {
         for bad in ["kod", "a/b/c", "../x", "a/..", "a./b", "/b", "a/"] {
             assert!(project_path_in(Path::new("/c"), bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn github_urls_name_their_repository() {
+        for url in [
+            "https://github.com/Acme/App.git",
+            "https://github.com/acme/app",
+            "https://github.com/acme/app/",
+            "git@github.com:acme/app.git",
+            "ssh://git@github.com/acme/app.git",
+        ] {
+            assert_eq!(github_repo(url).as_deref(), Some("acme/app"), "{url}");
+        }
+        for url in [
+            "https://gitlab.com/acme/app.git",
+            "/srv/git/app",
+            "https://github.com/acme",
+            "https://github.com/acme/app/tree/main",
+        ] {
+            assert_eq!(github_repo(url), None, "{url}");
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    #[test]
+    fn the_folder_repository_is_origin_else_the_only_github_remote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("r");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        let git_bin = Path::new("git");
+        assert_eq!(folder_repo(git_bin, &repo), None, "not a checkout");
+        git(&repo, &["init", "-q"]);
+        assert_eq!(folder_repo(git_bin, &repo), None, "no remotes");
+        git(
+            &repo,
+            &["remote", "add", "fork", "git@github.com:me/app.git"],
+        );
+        git(&repo, &["remote", "add", "mirror", "/srv/app"]);
+        assert_eq!(
+            folder_repo(git_bin, &repo.join("sub")).as_deref(),
+            Some("me/app")
+        );
+        git(
+            &repo,
+            &["remote", "add", "upstream", "https://github.com/acme/app"],
+        );
+        assert_eq!(
+            folder_repo(git_bin, &repo),
+            None,
+            "two GitHub remotes, no origin"
+        );
+        git(
+            &repo,
+            &["remote", "add", "origin", "https://github.com/Acme/App.git"],
+        );
+        assert_eq!(folder_repo(git_bin, &repo).as_deref(), Some("acme/app"));
+        assert_eq!(folder_repo(Path::new("/nonexistent/git"), &repo), None);
+    }
+
+    #[test]
+    fn find_prefers_the_folder_then_the_only_project_then_the_default_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let default = dir.join("config.json");
+        let add = |repo: &str| {
+            let file = project_path_in(dir, repo).unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "{}").unwrap();
+            file
+        };
+        let folder = Some("acme/app".to_string());
+        assert_eq!(
+            find(dir, folder.clone(), default.clone()),
+            Found::Nothing {
+                default: default.clone(),
+                folder: folder.clone(),
+                projects: vec![]
+            }
+        );
+        std::fs::write(&default, "{}").unwrap();
+        assert_eq!(
+            find(dir, folder.clone(), default.clone()),
+            Found::Default {
+                file: default.clone(),
+                folder: folder.clone()
+            }
+        );
+        let other = add("acme/other");
+        let only = find(dir, folder.clone(), default.clone());
+        assert_eq!(
+            only,
+            Found::Only {
+                repo: "acme/other".into(),
+                file: other,
+                folder: folder.clone()
+            }
+        );
+        assert!(
+            only.note()
+                .unwrap()
+                .contains("acme/app, this folder's repository, is not a kod project")
+        );
+        let app = add("acme/app");
+        assert_eq!(
+            find(dir, folder.clone(), default.clone()),
+            Found::Folder {
+                repo: "acme/app".into(),
+                file: app
+            }
+        );
+        // Two projects and a folder that is neither: the default file, else nothing.
+        add("acme/third");
+        std::fs::remove_file(&default).unwrap();
+        assert_eq!(
+            find(dir, Some("x/y".into()), default.clone()),
+            Found::Nothing {
+                default,
+                folder: Some("x/y".into()),
+                projects: vec!["acme/app".into(), "acme/other".into(), "acme/third".into()],
+            }
+        );
     }
 }
