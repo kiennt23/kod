@@ -2,24 +2,27 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 mod files;
+pub mod project;
 mod validate;
 pub use files::{private_file, read_local, read_private};
 /// The config file kod-host uses when neither `--config` nor `KOD_CONFIG` names one:
 /// `$XDG_CONFIG_HOME/kod/config.json`, else `~/.config/kod/config.json`.
 pub fn default_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    match base {
-        Some(base) => base.join("kod").join("config.json"),
+    match project::kod_dir() {
+        Some(dir) => dir.join("config.json"),
         None => PathBuf::from("kod-config.json"),
     }
 }
 pub fn strict_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    strict_from_value(strict_value(bytes)?)
+}
+/// Parse JSON, refusing duplicate fields.
+fn strict_value(bytes: &[u8]) -> Result<serde_json::Value> {
     let text = std::str::from_utf8(bytes).context("configuration must be UTF-8")?;
-    let value = kod_tracker::parse_json_unique(text)
-        .map_err(|_| anyhow::anyhow!("invalid or duplicate JSON field"))?;
+    kod_tracker::parse_json_unique(text)
+        .map_err(|_| anyhow::anyhow!("invalid or duplicate JSON field"))
+}
+fn strict_from_value<T: DeserializeOwned>(value: serde_json::Value) -> Result<T> {
     serde_json::from_value(value).map_err(|error| {
         let message = error.to_string();
         if message.starts_with("missing field") || message.starts_with("unknown field") {
@@ -155,12 +158,7 @@ where
 impl FsConfig {
     /// Parse only. Callers must validate (`prepare` validates paths first, then the rest under the lock).
     pub fn parse(path: &Path) -> Result<Self> {
-        let absolute = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()?.join(path)
-        };
-        strict_json(&read_local(&absolute)?)
+        strict_from_value(value(path)?)
     }
     pub fn load(path: &Path) -> Result<Self> {
         let config = Self::parse(path)?;
@@ -173,6 +171,36 @@ impl FsConfig {
         config.validate_before_first_snapshot()?;
         Ok(config)
     }
+}
+
+/// The config at `path` as one JSON value: a single-file config as it is, or a project file laid
+/// over the host file it names (see [`project`]).
+pub fn value(path: &Path) -> Result<serde_json::Value> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let own = strict_value(&read_local(&absolute)?)?;
+    match project::host_of(&own)? {
+        None => Ok(own),
+        Some(host_file) => {
+            let host = strict_value(
+                &read_local(&host_file)
+                    .with_context(|| format!("reading host file {}", host_file.display()))?,
+            )
+            .with_context(|| format!("host file {}", host_file.display()))?;
+            project::combine(&host_file, host, own)
+        }
+    }
+}
+
+/// Whether the file at `path` is a project file (it names a host file).
+pub fn is_project_file(path: &Path) -> bool {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .is_some_and(|v| v.get(project::HOST_KEY).is_some())
 }
 
 /// The limits and choices in effect, for `kod-host check` to show: the pilot runs on these.

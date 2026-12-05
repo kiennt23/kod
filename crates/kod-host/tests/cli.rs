@@ -108,3 +108,71 @@ fn the_config_comes_from_the_flag_then_kod_config_then_the_default() {
     );
     assert!(err.contains("no config file at /flag/kod.json"), "{err}");
 }
+#[test]
+fn project_names_a_file_under_the_kod_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let run = |c: &mut Command| {
+        let out = c
+            .env("HOME", &home)
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("KOD_CONFIG")
+            .env_remove("RUST_BACKTRACE")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let err = run(binary().args(["check", "--project", "Acme/App"]));
+    assert!(
+        err.contains(&format!(
+            "acme/app is not a kod project yet: there is no {}",
+            home.join(".config/kod/projects/acme--app/project.json")
+                .display()
+        )),
+        "{err}"
+    );
+    // The flag also works after a nested subcommand.
+    let err = run(binary().args([
+        "snapshot",
+        "activate",
+        "--manifest",
+        "/m",
+        "--project",
+        "acme/app",
+    ]));
+    assert!(err.contains("projects/acme--app/project.json"), "{err}");
+    // Not with an explicit config file, nor with init, nor with a malformed name.
+    let err = run(binary().args(["check", "--project", "acme/app", "--config", "/c.json"]));
+    assert!(err.contains("not both"), "{err}");
+    let out = binary()
+        .args(["check", "--project", "acme/app"])
+        .env("KOD_CONFIG", "/c.json")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not both"));
+    let err = run(binary().args(["init", "--project", "acme/app"]));
+    assert!(err.contains("cannot create a project file"), "{err}");
+    let err = run(binary().args(["check", "--project", "acme"]));
+    assert!(err.contains("owner/name"), "{err}");
+}
+#[test]
+fn the_wizard_leaves_project_files_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project.json");
+    let body = br#"{"host":"/nowhere/host.json"}"#;
+    std::fs::write(&path, body).unwrap();
+    for args in [["init", "--config"], ["repo", "add"]] {
+        let mut c = binary();
+        c.args(args);
+        if args[0] == "repo" {
+            c.arg("--config");
+        }
+        let out = c.arg(&path).env_remove("KOD_CONFIG").output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("is a project file"), "{err}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), body);
+}

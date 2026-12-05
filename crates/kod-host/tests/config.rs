@@ -271,3 +271,78 @@ fn trigger_defaults_to_poll_and_polling_is_bounded() {
     value["github"]["trigger"] = json!("push");
     assert!(load(&dir, &value).is_err());
 }
+/// Split a single-file config into a host file and a project file naming it, as a migration would.
+fn split(dir: &tempfile::TempDir, value: &Value) -> (std::path::PathBuf, Value, Value) {
+    let root = dir.path().canonicalize().unwrap();
+    let host_path = root.join("kod-host.json");
+    let mut host = value.clone();
+    let mut project = json!({"host": host_path});
+    for key in ["paths", "dispatcher_config"] {
+        project[key] = host.as_object_mut().unwrap().remove(key).unwrap();
+    }
+    for key in [
+        "product",
+        "tracker",
+        "tracker_repository_id",
+        "tracker_installation_id",
+        "mapping",
+        "webhook_secret_file",
+    ] {
+        project["github"][key] = host["github"].as_object_mut().unwrap().remove(key).unwrap();
+    }
+    for key in ["ingress_listen", "gateway_listen", "sandbox_gateway_url"] {
+        project["networking"][key] = host["networking"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key)
+            .unwrap();
+    }
+    (host_path, host, project)
+}
+fn load_split(dir: &tempfile::TempDir, host: &Value, project: &Value) -> anyhow::Result<FsConfig> {
+    let root = dir.path().canonicalize().unwrap();
+    write(
+        &root.join("kod-host.json"),
+        &serde_json::to_vec(host).unwrap(),
+    );
+    let path = root.join("project.json");
+    write(&path, &serde_json::to_vec(project).unwrap());
+    FsConfig::load(&path)
+}
+#[test]
+fn a_project_file_loads_over_its_host_file() {
+    let (dir, value) = fixture();
+    let (_, host, mut project) = split(&dir, &value);
+    let single = load(&dir, &value).unwrap();
+    let combined = load_split(&dir, &host, &project).unwrap();
+    assert_eq!(combined.github.product.repo, single.github.product.repo);
+    assert_eq!(combined.paths.dispatcher_db, single.paths.dispatcher_db);
+    assert_eq!(combined.model.run_max_tokens, 1000);
+    // A project may override a host value, leaving the rest of that section as the host has it.
+    project["model"] = json!({"run_max_tokens": 500});
+    let combined = load_split(&dir, &host, &project).unwrap();
+    assert_eq!(combined.model.run_max_tokens, 500);
+    assert_eq!(combined.model.selected_model, "model");
+}
+#[test]
+fn a_host_file_with_project_settings_is_refused() {
+    let (dir, value) = fixture();
+    let (_, mut host, project) = split(&dir, &value);
+    host["github"]["product"] = value["github"]["product"].clone();
+    let Err(err) = load_split(&dir, &host, &project) else {
+        panic!("loaded")
+    };
+    assert!(format!("{err:#}").contains("github.product"), "{err:#}");
+}
+#[test]
+fn a_project_file_needs_its_host_file() {
+    let (dir, value) = fixture();
+    let (_, host, mut project) = split(&dir, &value);
+    project["host"] = json!("relative/host.json");
+    assert!(load_split(&dir, &host, &project).is_err());
+    project["host"] = json!(dir.path().canonicalize().unwrap().join("missing.json"));
+    let Err(err) = load_split(&dir, &host, &project) else {
+        panic!("loaded")
+    };
+    assert!(format!("{err:#}").contains("host file"), "{err:#}");
+}

@@ -19,6 +19,22 @@
 
 Every command takes `--config <file>`. Without it, kod-host uses the `KOD_CONFIG` environment variable, and without that `~/.config/kod/config.json` (`$XDG_CONFIG_HOME/kod/config.json` when that is set). `init` writes the default file when given no path, and prints the `export KOD_CONFIG=...` line to add to your shell profile when you name another one. A command other than `init` stops with the path it tried when the file isn't there.
 
+### Host file and project files
+
+A config can also be split in two, so several repositories share one host setup. The host file (by default `~/.config/kod/host.json`) holds what every project shares: the model and its budgets, the sandbox, the GitHub App, the owner key and the agent's name. Each project file (by default `~/.config/kod/projects/<owner>--<name>/project.json`) holds what belongs to one repository, and names its host file with a top-level `"host"` key, an absolute path:
+
+```json
+{
+  "host": "/Users/you/.config/kod/host.json",
+  "paths": { "...": "as in a single-file config" },
+  "dispatcher_config": "/Users/you/.config/kod/projects/acme--app/dispatcher.json",
+  "github": { "product": {}, "tracker": {}, "tracker_repository_id": 0, "tracker_installation_id": 0, "mapping": "...", "webhook_secret_file": "..." },
+  "networking": { "ingress_listen": "127.0.0.1:3000", "gateway_listen": "127.0.0.1:3001", "sandbox_gateway_url": "http://host.docker.internal:3001" }
+}
+```
+
+kod-host reads the host file and lays the project file over it: sections merge key by key, and a value in the project file replaces the host's. A project can override a host value, for example `"model": {"run_max_tokens": 500}`, and keep the rest of that section. The host file must not hold per-project settings (`paths`, `dispatcher_config`, the repository, tracker, mapping, webhook secret, trigger, listeners and `acceptance`); kod-host refuses it and names them. Pass a project file anywhere a config file goes, or name the project with `--project owner/name`, which reads its default project file. `--project` can't be combined with `--config` or `KOD_CONFIG`. A file without `"host"` loads exactly as before. `init` and `repo add` don't edit project files yet; change them by hand. Each project runs its own `serve`, so give every project its own listeners.
+
 The quickest way to a working file is the wizard. Run it on the machine that will run `serve`, as the user that will run it, because it checks the files there:
 
 ```sh
