@@ -147,6 +147,85 @@ pub fn combine(host_file: &Path, host: Value, mut project: Value) -> Result<Valu
     Ok(merge(host, project))
 }
 
+/// Split a single-file config into the part a host file may hold and the per-project part
+/// (without its `"host"` key). `merge(host, project)` gives `config` back.
+pub fn split(config: &Value) -> (Value, Value) {
+    let mut host = config.clone();
+    let mut project = Value::Object(Map::new());
+    for pointer in PROJECT_ONLY {
+        if let Some(value) = take(&mut host, pointer) {
+            put(&mut project, pointer, value);
+        }
+    }
+    (host, project)
+}
+
+/// The leaves of `wanted` that `base` lacks or holds differently, as a value to lay over `base`.
+pub fn overrides(base: &Value, wanted: &Value) -> Value {
+    match (base, wanted) {
+        (Value::Object(b), Value::Object(w)) => Value::Object(
+            w.iter()
+                .filter_map(|(k, v)| match b.get(k) {
+                    Some(old) if old == v => None,
+                    Some(old) if old.is_object() && v.is_object() => {
+                        Some((k.clone(), overrides(old, v)))
+                    }
+                    _ => Some((k.clone(), v.clone())),
+                })
+                .collect(),
+        ),
+        _ => wanted.clone(),
+    }
+}
+
+/// The dotted names of leaves in `base` that `wanted` lacks: values a project would inherit from
+/// its host file without having had them.
+pub fn inherited(base: &Value, wanted: &Value) -> Vec<String> {
+    fn walk(prefix: &str, base: &Value, wanted: &Value, out: &mut Vec<String>) {
+        if let (Value::Object(b), Value::Object(w)) = (base, wanted) {
+            for (k, v) in b {
+                let name = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                match w.get(k) {
+                    None => out.push(name),
+                    Some(theirs) => walk(&name, v, theirs, out),
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk("", base, wanted, &mut out);
+    out
+}
+
+fn take(value: &mut Value, pointer: &str) -> Option<Value> {
+    let (parent, key) = pointer.rsplit_once('/')?;
+    let parent = if parent.is_empty() {
+        Some(value)
+    } else {
+        value.pointer_mut(parent)
+    };
+    parent?.as_object_mut()?.remove(key)
+}
+
+fn put(value: &mut Value, pointer: &str, leaf: Value) {
+    let mut at = value;
+    let mut parts = pointer.trim_start_matches('/').split('/').peekable();
+    while let Some(part) = parts.next() {
+        let object = at.as_object_mut().expect("built from objects");
+        if parts.peek().is_none() {
+            object.insert(part.to_string(), leaf);
+            return;
+        }
+        at = object
+            .entry(part.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+    }
+}
+
 /// The `owner/name` of a GitHub remote URL, lower-cased: `https://github.com/o/n(.git)`,
 /// `git@github.com:o/n(.git)` or `ssh://git@github.com/o/n(.git)`. Anything else is `None`.
 pub fn github_repo(url: &str) -> Option<String> {
@@ -497,5 +576,37 @@ mod tests {
                 projects: vec!["acme/app".into(), "acme/other".into(), "acme/third".into()],
             }
         );
+    }
+
+    #[test]
+    fn split_and_merge_give_the_config_back() {
+        let config = json!({
+            "paths": {"run_root": "/r"},
+            "github": {"product": {"repo": "a/b"}, "app": {"app_id": 1}, "trigger": "poll"},
+            "networking": {"ingress_listen": "127.0.0.1:3000", "sandbox_network": "kod"},
+            "model": {"upstream": "u"},
+            "dispatcher_config": "/d.json"
+        });
+        let (host, project) = split(&config);
+        assert_eq!(
+            host,
+            json!({"github": {"app": {"app_id": 1}}, "networking": {"sandbox_network": "kod"}, "model": {"upstream": "u"}})
+        );
+        assert!(combine(Path::new("/h"), host.clone(), project.clone()).is_ok());
+        assert_eq!(merge(host, project), config);
+    }
+
+    #[test]
+    fn overrides_hold_only_what_differs_and_inherited_names_what_is_missing() {
+        let host = json!({"model": {"upstream": "u", "max_tokens": 1, "provider": "chatgpt"}, "sandbox": {"cpus": 1}});
+        let wanted = json!({"model": {"upstream": "u", "max_tokens": 2}, "sandbox": {"cpus": 1}});
+        let over = overrides(&host, &wanted);
+        assert_eq!(over, json!({"model": {"max_tokens": 2}}));
+        assert_eq!(
+            inherited(&host, &wanted),
+            vec!["model.provider".to_string()]
+        );
+        let merged = merge(host, over);
+        assert_eq!(merged["model"]["max_tokens"], 2);
     }
 }

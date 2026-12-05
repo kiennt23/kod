@@ -2639,7 +2639,7 @@ fn random_hex() -> Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 /// Creates each missing component of `path` with mode 0700.
-fn create_private_dirs(path: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dirs(path: &Path) -> std::io::Result<()> {
     let mut prefix = PathBuf::new();
     for component in path.components() {
         prefix.push(component);
@@ -2650,7 +2650,7 @@ fn create_private_dirs(path: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
-fn create_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn create_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -2662,7 +2662,7 @@ fn create_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 /// Replaces `target` through a private temporary file; an existing file is kept as `.bak`.
-fn write_config(target: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_config(target: &Path, bytes: &[u8]) -> Result<()> {
     let name = target
         .file_name()
         .context("config path has no file name")?
