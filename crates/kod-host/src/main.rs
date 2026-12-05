@@ -52,6 +52,16 @@ enum Command {
         #[arg(long)]
         advanced: bool,
     },
+    /// Split a single-file config into the shared host file and a project file for its
+    /// repository. No data moves; the old file is renamed `<name>.migrated`.
+    Migrate {
+        /// The single-file config to split.
+        #[arg(long, env = "KOD_CONFIG", default_value_os_t = kod_host::config::default_path())]
+        config: PathBuf,
+        /// Migrate without asking.
+        #[arg(long)]
+        yes: bool,
+    },
     #[command(subcommand)]
     Repo(Repo),
     Serve {
@@ -152,6 +162,7 @@ impl Command {
     fn config_mut(&mut self) -> &mut PathBuf {
         match self {
             Command::Init { config, .. }
+            | Command::Migrate { config, .. }
             | Command::Accept { config, .. }
             | Command::Check { config }
             | Command::Drift { config, .. }
@@ -168,6 +179,7 @@ impl Command {
             Command::Init { .. } => None,
             Command::Accept { config, .. }
             | Command::Check { config }
+            | Command::Migrate { config, .. }
             | Command::Drift { config, .. }
             | Command::Serve { config, .. }
             | Command::Chatgpt(Chatgpt::Login { config })
@@ -204,11 +216,15 @@ fn select_config(
             !matches!(cli.command, Command::Init { .. }),
             "kod-host init writes a single-file config; it cannot create a project file yet"
         );
+        anyhow::ensure!(
+            !matches!(cli.command, Command::Migrate { .. }),
+            "kod-host migrate reads a single-file config: name it with --config"
+        );
         *cli.command.config_mut() = project::project_path(repo)?;
         return Ok(None);
     }
     // init writes the default file; it learns to propose the folder's project separately.
-    if named || matches!(cli.command, Command::Init { .. }) {
+    if named || matches!(cli.command, Command::Init { .. } | Command::Migrate { .. }) {
         return Ok(None);
     }
     let Some(dir) = project::kod_dir() else {
@@ -371,6 +387,17 @@ fn main() -> Result<()> {
                 &mut std::io::stdout(),
             )?;
             Ok(())
+        }
+        Command::Migrate { config, yes } => {
+            let dir = kod_host::config::project::kod_dir()
+                .ok_or_else(|| anyhow::anyhow!("neither XDG_CONFIG_HOME nor HOME is set"))?;
+            wizard_exit(kod_host::migrate::run(
+                &config,
+                &dir,
+                yes,
+                std::io::stdin().lock(),
+                std::io::stdout(),
+            ))
         }
         Command::Repo(Repo::Add { config, advanced }) => wizard_exit(kod_host::init::repo_add(
             &config,

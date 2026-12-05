@@ -7,6 +7,7 @@ pub mod config;
 pub mod deadlines;
 pub mod drift;
 pub mod init;
+pub mod migrate;
 pub mod production;
 pub mod records;
 pub mod refresh;

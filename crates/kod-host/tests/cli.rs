@@ -152,6 +152,8 @@ fn project_names_a_file_under_the_kod_directory() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("not both"));
+    let err = run(binary().args(["migrate", "--project", "acme/app"]));
+    assert!(err.contains("name it with --config"), "{err}");
     let err = run(binary().args(["init", "--project", "acme/app"]));
     assert!(err.contains("cannot create a project file"), "{err}");
     let err = run(binary().args(["check", "--project", "acme"]));
