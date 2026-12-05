@@ -213,10 +213,6 @@ fn select_config(
             "give either --project or a config file (--config or KOD_CONFIG), not both"
         );
         anyhow::ensure!(
-            !matches!(cli.command, Command::Init { .. }),
-            "kod-host init writes a single-file config; it cannot create a project file yet"
-        );
-        anyhow::ensure!(
             !matches!(cli.command, Command::Migrate { .. }),
             "kod-host migrate reads a single-file config: name it with --config"
         );
@@ -242,6 +238,7 @@ fn main() -> Result<()> {
     use kod_host::config::project::Found;
     let matches = Cli::command().get_matches();
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let named = config_named(&matches);
     let found = match select_config(&mut cli, &matches) {
         Ok(found) => found,
         Err(e) => {
@@ -364,12 +361,27 @@ fn main() -> Result<()> {
                 std::io::stdout(),
             ))
         }
-        Command::Init { config, advanced } => wizard_exit(kod_host::init::run(
-            &config,
-            std::io::stdin().lock(),
-            std::io::stdout(),
-            wizard_options(advanced),
-        )),
+        Command::Init { config, advanced } => {
+            let options = wizard_options(advanced);
+            let (input, output) = (std::io::stdin().lock(), std::io::stdout());
+            let dir = kod_host::config::project::kod_dir();
+            wizard_exit(match (&project, dir) {
+                (Some(repo), Some(dir)) => {
+                    let repo = kod_host::config::project::repo_name(repo)?;
+                    kod_host::init::project(&config, &repo, &dir, input, output, options)
+                }
+                (None, Some(dir)) if !named => kod_host::init::here::run(
+                    &config,
+                    &std::env::current_dir()?,
+                    &dir,
+                    std::path::Path::new("git"),
+                    input,
+                    output,
+                    options,
+                ),
+                _ => kod_host::init::run(&config, input, output, options),
+            })
+        }
         Command::Chatgpt(Chatgpt::Login { config }) => {
             if !kod_host::chatgpt::uses_chatgpt(&config)? {
                 // Another provider: offer to switch the config, which signs in on the way.
