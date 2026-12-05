@@ -3,6 +3,10 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 #[derive(Parser)]
 struct Cli {
+    /// Work on this project (a GitHub repository, owner/name): its file is
+    /// ~/.config/kod/projects/<owner>--<name>/project.json. Not with --config or KOD_CONFIG.
+    #[arg(long, global = true, value_name = "OWNER/NAME")]
+    project: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -145,6 +149,19 @@ enum Snapshot {
     },
 }
 impl Command {
+    fn config_mut(&mut self) -> &mut PathBuf {
+        match self {
+            Command::Init { config, .. }
+            | Command::Accept { config, .. }
+            | Command::Check { config }
+            | Command::Drift { config, .. }
+            | Command::Serve { config, .. }
+            | Command::Chatgpt(Chatgpt::Login { config })
+            | Command::Repo(Repo::Add { config, .. })
+            | Command::Snapshot(Snapshot::Stage { config, .. })
+            | Command::Snapshot(Snapshot::Activate { config, .. }) => config,
+        }
+    }
     /// The config file a command reads; `init` writes one, so it has none to require.
     fn config(&self) -> Option<&PathBuf> {
         match self {
@@ -160,9 +177,51 @@ impl Command {
         }
     }
 }
+/// Whether `--config` or `KOD_CONFIG` named the config file, rather than its default.
+fn config_named(matches: &clap::ArgMatches) -> bool {
+    let mut m = matches;
+    while let Some((_, sub)) = m.subcommand() {
+        m = sub;
+    }
+    m.try_get_raw("config").ok().flatten().is_some()
+        && m.value_source("config") != Some(clap::parser::ValueSource::DefaultValue)
+}
+/// Resolve `--project` to its project file.
+fn select_project(cli: &mut Cli, matches: &clap::ArgMatches) -> Result<()> {
+    let Some(repo) = cli.project.as_deref() else {
+        return Ok(());
+    };
+    anyhow::ensure!(
+        !config_named(matches),
+        "give either --project or a config file (--config or KOD_CONFIG), not both"
+    );
+    anyhow::ensure!(
+        !matches!(cli.command, Command::Init { .. }),
+        "kod-host init writes a single-file config; it cannot create a project file yet"
+    );
+    let path = kod_host::config::project::project_path(repo)?;
+    *cli.command.config_mut() = path;
+    Ok(())
+}
 fn main() -> Result<()> {
-    let command = Cli::parse().command;
+    use clap::{CommandFactory, FromArgMatches};
+    let matches = Cli::command().get_matches();
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    if let Err(e) = select_project(&mut cli, &matches) {
+        eprintln!("{e:#}");
+        std::process::exit(2);
+    }
+    let project = cli.project;
+    let command = cli.command;
     if let Some(config) = command.config().filter(|c| !c.exists()) {
+        if let Some(repo) = &project {
+            let repo = kod_host::config::project::repo_name(repo).unwrap_or_else(|_| repo.clone());
+            eprintln!(
+                "{repo} is not a kod project yet: there is no {}",
+                config.display()
+            );
+            std::process::exit(2);
+        }
         eprintln!(
             "no config file at {}: run kod-host init to create it, or name yours with --config or the KOD_CONFIG environment variable",
             config.display()
@@ -213,12 +272,9 @@ fn main() -> Result<()> {
         Command::Check { config } => {
             if let Err(e) = kod_host::config::FsConfig::load(&config) {
                 // Name the next step when the gap is one the wizard fills.
-                let unconnected = std::fs::read(&config)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-                    .is_some_and(|v| {
-                        v.pointer("/github/product/repository_id") == Some(&serde_json::json!(0))
-                    });
+                let unconnected = kod_host::config::value(&config).ok().is_some_and(|v| {
+                    v.pointer("/github/product/repository_id") == Some(&serde_json::json!(0))
+                });
                 if unconnected {
                     eprintln!(
                         "no repository connected yet: run kod-host repo add --config {}",

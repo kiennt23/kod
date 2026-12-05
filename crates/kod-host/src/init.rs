@@ -444,12 +444,21 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
 
     fn read_existing(target: &Path) -> Result<Option<Value>> {
         match std::fs::read(target) {
-            Ok(bytes) => Ok(Some(strict_json::<Value>(&bytes).with_context(|| {
-                format!(
-                    "{} is not valid JSON; fix it or move it aside first",
-                    target.display()
-                )
-            })?)),
+            Ok(bytes) => {
+                let value = strict_json::<Value>(&bytes).with_context(|| {
+                    format!(
+                        "{} is not valid JSON; fix it or move it aside first",
+                        target.display()
+                    )
+                })?;
+                if value.get(crate::config::project::HOST_KEY).is_some() {
+                    bail!(
+                        "{} is a project file, which the wizard cannot edit yet; change it, or the host file it names, by hand",
+                        target.display()
+                    );
+                }
+                Ok(Some(value))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).context(format!("cannot read {}", target.display())),
         }
