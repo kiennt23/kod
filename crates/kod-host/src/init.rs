@@ -7,7 +7,7 @@
 //! ids are looked up on GitHub with the App key instead of being typed in. `--advanced` walks
 //! through every value with its default shown. Run again on an existing file, init keeps every
 //! value and asks only for what is still missing.
-use crate::config::{FsConfig, strict_json};
+use crate::config::{FsConfig, project, strict_json};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -17,6 +17,7 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
 };
+pub mod here;
 pub mod lookup;
 pub mod manifest;
 
@@ -221,6 +222,18 @@ struct Wizard<R, W> {
     /// Take a valid default without asking.
     quiet: bool,
     options: Options,
+    /// Set when the target is a project file: it is written as its own part laid over this host
+    /// file.
+    project: Option<ProjectFiles>,
+    /// Values a new config starts from, laid over the example.
+    seed: Option<Value>,
+}
+
+/// A project file's host file.
+struct ProjectFiles {
+    host_file: PathBuf,
+    /// The host file's content, or `None` when this run creates it.
+    host: Option<Value>,
 }
 
 /// `kod-host init`. Returns whether the written file passed `kod-host check`.
@@ -237,6 +250,8 @@ pub fn run<R: BufRead, W: Write>(
         out,
         quiet,
         options,
+        project: None,
+        seed: None,
     }
     .init(&target)
 }
@@ -255,6 +270,8 @@ pub fn repo_add<R: BufRead, W: Write>(
         out,
         quiet,
         options,
+        project: None,
+        seed: None,
     }
     .repo_add(&target)
 }
@@ -275,8 +292,34 @@ pub fn chatgpt_switch<R: BufRead, W: Write>(
         out,
         quiet,
         options,
+        project: None,
+        seed: None,
     }
     .chatgpt_switch(&target)
+}
+
+/// `kod-host init` for the project of GitHub repository `repo`, whose file is `target`. A new
+/// project starts from the host file `host_file` (created too when it doesn't exist yet), gets the
+/// repository filled in and listeners no other project under `dir` uses.
+pub fn project<R: BufRead, W: Write>(
+    target: &Path,
+    repo: &str,
+    dir: &Path,
+    input: R,
+    out: W,
+    options: Options,
+) -> Result<bool> {
+    let quiet = options.mode == Mode::Quick;
+    let mut wizard = Wizard {
+        input,
+        out,
+        quiet,
+        options,
+        project: None,
+        seed: None,
+    };
+    wizard.prepare_project(target, repo, dir)?;
+    wizard.init(target)
 }
 
 type Check<T> = Box<dyn Fn(&str) -> std::result::Result<T, String>>;
@@ -442,30 +485,133 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         Ok((!answer.is_empty()).then(|| answer.into_bytes()))
     }
 
-    fn read_existing(target: &Path) -> Result<Option<Value>> {
-        match std::fs::read(target) {
-            Ok(bytes) => {
-                let value = strict_json::<Value>(&bytes).with_context(|| {
-                    format!(
-                        "{} is not valid JSON; fix it or move it aside first",
-                        target.display()
-                    )
-                })?;
-                if value.get(crate::config::project::HOST_KEY).is_some() {
+    /// The config at `target`, or `None` when there is none yet. A project file comes back laid
+    /// over its host file, and the wizard will write it back the same way.
+    fn read_existing(&mut self, target: &Path) -> Result<Option<Value>> {
+        let value = match std::fs::read(target) {
+            Ok(bytes) => strict_json::<Value>(&bytes).with_context(|| {
+                format!(
+                    "{} is not valid JSON; fix it or move it aside first",
+                    target.display()
+                )
+            })?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).context(format!("cannot read {}", target.display())),
+        };
+        let Some(host_file) = project::host_of(&value)? else {
+            return Ok(Some(value));
+        };
+        let host = strict_json::<Value>(
+            &std::fs::read(&host_file)
+                .with_context(|| format!("cannot read host file {}", host_file.display()))?,
+        )
+        .with_context(|| format!("host file {} is not valid JSON", host_file.display()))?;
+        let combined = project::combine(&host_file, host.clone(), value)?;
+        self.project = Some(ProjectFiles {
+            host_file,
+            host: Some(host),
+        });
+        Ok(Some(combined))
+    }
+
+    /// Set up a run on the project file `target` of `repo`: an existing file is read as usual; a
+    /// new one starts from the host file under `dir` with the repository and free listeners.
+    fn prepare_project(&mut self, target: &Path, repo: &str, dir: &Path) -> Result<()> {
+        if target.exists() {
+            return Ok(());
+        }
+        let host_file = dir.join("host.json");
+        let host =
+            match std::fs::read(&host_file) {
+                Ok(bytes) => Some(strict_json::<Value>(&bytes).with_context(|| {
+                    format!("host file {} is not valid JSON", host_file.display())
+                })?),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e).context(format!("cannot read {}", host_file.display())),
+            };
+        let (ingress, gateway) = project::free_ports(dir);
+        let example: Value = serde_json::from_str(EXAMPLE)?;
+        let gateway_url = text(&example, "/networking/sandbox_gateway_url")
+            .unwrap_or_default()
+            .replace(":3001", &format!(":{gateway}"));
+        let mut seed = host.clone().unwrap_or_else(|| json!({}));
+        seed = project::merge(
+            seed,
+            json!({
+                "github": {"product": {"repo": repo}},
+                "networking": {
+                    "ingress_listen": format!("127.0.0.1:{ingress}"),
+                    "gateway_listen": format!("127.0.0.1:{gateway}"),
+                    "sandbox_gateway_url": gateway_url,
+                }
+            }),
+        );
+        self.seed = Some(seed);
+        self.project = Some(ProjectFiles { host_file, host });
+        Ok(())
+    }
+
+    /// Write the config: whole for a single-file config; for a project, the host file when this
+    /// run creates it, and the project file with its own settings and what differs from the host.
+    fn write(&mut self, target: &Path, c: &Value) -> Result<()> {
+        let pretty = |v: &Value| -> Result<String> { Ok(serde_json::to_string_pretty(v)? + "\n") };
+        let Some(files) = &self.project else {
+            return write_config(target, pretty(c)?.as_bytes());
+        };
+        let (host_part, project_part) = project::split(c);
+        let host_file = files.host_file.clone();
+        let own = match &files.host {
+            Some(existing) => {
+                let inherited = project::inherited(existing, &host_part);
+                if !inherited.is_empty() {
                     bail!(
-                        "{} is a project file, which the wizard cannot edit yet; change it, or the host file it names, by hand",
-                        target.display()
+                        "{} sets {} which this project's config does not; the project would inherit {}. Nothing was written: add them to the project file by hand or remove them from the host file",
+                        host_file.display(),
+                        inherited.join(", "),
+                        if inherited.len() == 1 { "it" } else { "them" }
                     );
                 }
-                Ok(Some(value))
+                // Filling in what the host file never had (the App, the agent's identity) updates
+                // the host file; a value that really differs stays this project's own.
+                let (fill, real) =
+                    project::fills(existing, &project::overrides(existing, &host_part));
+                let filled = project::leaves(&fill);
+                if !filled.is_empty() {
+                    let updated = project::merge(existing.clone(), fill);
+                    write_config(&host_file, pretty(&updated)?.as_bytes())?;
+                    self.say(format!(
+                        "Updated host file {}: {}.",
+                        host_file.display(),
+                        filled.join(", ")
+                    ))?;
+                    self.project = Some(ProjectFiles {
+                        host_file: host_file.clone(),
+                        host: Some(updated),
+                    });
+                }
+                project::merge(project_part, real)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e).context(format!("cannot read {}", target.display())),
-        }
+            None => {
+                let parent = host_file.parent().context("host file has no directory")?;
+                create_private_dirs(parent)?;
+                write_config(&host_file, pretty(&host_part)?.as_bytes())?;
+                self.say(format!(
+                    "Wrote host file {} (mode 0600): the settings every project shares.",
+                    host_file.display()
+                ))?;
+                self.project = Some(ProjectFiles {
+                    host_file: host_file.clone(),
+                    host: Some(host_part),
+                });
+                project_part
+            }
+        };
+        let doc = project::merge(json!({ project::HOST_KEY: host_file }), own);
+        write_config(target, pretty(&doc)?.as_bytes())
     }
 
     fn init(&mut self, target: &Path) -> Result<bool> {
-        let existing = Self::read_existing(target)?;
+        let existing = self.read_existing(target)?;
         let advanced = self.options.mode == Mode::Advanced;
         self.say("kod-host init: set up this host.")?;
         self.say(format!("Config file: {}", target.display()))?;
@@ -477,7 +623,12 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
         }
         self.ensure_parent(target)?;
         let editing = existing.is_some();
-        let d = existing.unwrap_or(serde_json::from_str(EXAMPLE)?);
+        let example: Value = serde_json::from_str(EXAMPLE)?;
+        let d = match (existing, self.seed.take()) {
+            (Some(d), _) => d,
+            (None, Some(seed)) => project::merge(example, seed),
+            (None, None) => example,
+        };
         let mut c = json!({});
         let mut plan = Plan::default();
         self.locations(&d, &mut c, editing, target)?;
@@ -525,7 +676,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     }
 
     fn repo_add(&mut self, target: &Path) -> Result<bool> {
-        let Some(d) = Self::read_existing(target)? else {
+        let Some(d) = self.read_existing(target)? else {
             bail!(
                 "{} does not exist yet: run `kod-host init --config {0}` first",
                 target.display()
@@ -550,7 +701,7 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
     }
 
     fn chatgpt_switch(&mut self, target: &Path) -> Result<bool> {
-        let Some(d) = Self::read_existing(target)? else {
+        let Some(d) = self.read_existing(target)? else {
             bail!(
                 "{} does not exist yet: run `kod-host init --config {0}` and pick the ChatGPT plan",
                 target.display()
@@ -628,9 +779,11 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
             self.say("Nothing was written.")?;
             return Ok(false);
         }
-        write_config(target, text.as_bytes())?;
+        self.write(target, c)?;
         self.say(format!("Wrote {} (mode 0600).", target.display()))?;
-        if let Some(tip) = remember_tip(target) {
+        if self.project.is_none()
+            && let Some(tip) = remember_tip(target)
+        {
             self.say(tip)?;
         }
         self.directories(c)?;
@@ -784,9 +937,28 @@ impl<R: BufRead, W: Write> Wizard<R, W> {
                 target.parent().map(|p| p.display().to_string()),
                 Box::new(absolute),
             )?;
+            // A project's shared files live beside its host file, and keep the host's places.
+            let host = self.project.as_ref().map(|f| {
+                let dir = f
+                    .host_file
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default();
+                (dir, f.host.clone())
+            });
             LOCATIONS
                 .iter()
-                .map(|(_, leaf, _)| Path::new(&base).join(leaf).display().to_string())
+                .map(|(pointer, leaf, _)| match &host {
+                    Some((_, Some(h)))
+                        if h.pointer(pointer).is_some() && !project::project_only(pointer) =>
+                    {
+                        text(d, pointer).unwrap_or_default()
+                    }
+                    Some((dir, _)) if !project::project_only(pointer) => {
+                        dir.join(leaf).display().to_string()
+                    }
+                    _ => Path::new(&base).join(leaf).display().to_string(),
+                })
                 .collect()
         };
         if !self.quiet {

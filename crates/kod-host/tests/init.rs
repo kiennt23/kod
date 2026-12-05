@@ -812,3 +812,272 @@ fn repo_add_approves_and_activates_a_starter_scope_note_on_a_new_host() {
         "{seen:?}"
     );
 }
+
+fn init_project(
+    target: &Path,
+    repo: &str,
+    dir: &Path,
+    api: &str,
+    answers: &[&str],
+) -> (anyhow::Result<bool>, String) {
+    drive(target, answers, |t, i, o| {
+        kod_host::init::project(t, repo, dir, i, o, options(Mode::Quick, api))
+    })
+}
+
+#[test]
+fn a_first_project_writes_the_host_file_and_its_own_file() {
+    let (_dir, base) = host();
+    let target = kod_host::config::project::project_path_in(&base, "acme/app").unwrap();
+    let image = digest();
+    let (result, out) = init_project(
+        &target,
+        "acme/app",
+        &base,
+        "http://unused.invalid",
+        &["", "", "", "sk-test-key", &image, "n", ""],
+    );
+    assert!(!result.unwrap(), "no repository connected yet:\n{out}");
+    assert!(out.contains("Wrote host file"), "{out}");
+    let host = config(&base.join("host.json"));
+    let own = config(&target);
+    // Shared settings and secrets sit with the host file; the project's state in its directory.
+    assert_eq!(host["model"]["selected_model"], "claude-opus-5-5");
+    assert_eq!(
+        host["model"]["api_key_file"],
+        json!(base.join("secrets/model"))
+    );
+    assert!(host.get("paths").is_none());
+    assert_eq!(own["host"], json!(base.join("host.json")));
+    let project_dir = target.parent().unwrap();
+    assert_eq!(own["paths"]["run_root"], json!(project_dir.join("runs")));
+    assert_eq!(own["github"]["product"]["repo"], "acme/app");
+    assert_eq!(own["networking"]["gateway_listen"], "127.0.0.1:3001");
+    assert!(own.get("model").is_none(), "{own}");
+    assert_eq!(
+        fs::read(base.join("secrets/model")).unwrap(),
+        b"sk-test-key"
+    );
+    assert_eq!(mode(&target), 0o600);
+    assert_eq!(mode(&base.join("host.json")), 0o600);
+
+    // repo add works on the project file, keeping it a project file.
+    let (api, _seen) = github();
+    let pem = base.parent().unwrap().join("downloads/app.pem");
+    let (result, out) = repo_add(
+        &target,
+        &api,
+        &["", "n", "5", pem.to_str().unwrap(), "", "kiennt23", "", "n"],
+    );
+    assert!(!result.unwrap(), "no approved document yet:\n{out}");
+    assert!(out.contains("Updated host file"), "{out}");
+    let own = config(&target);
+    assert_eq!(own["github"]["product"]["repository_id"], 11);
+    assert_eq!(own["host"], json!(base.join("host.json")));
+    assert_eq!(
+        config(&base.join("host.json"))["github"]["app"]["app_id"],
+        5
+    );
+    assert!(own["github"].get("app").is_none(), "{own}");
+
+    // A second project reuses the host file, asks nothing about the model, and gets its own ports.
+    let host_before = fs::read(base.join("host.json")).unwrap();
+    let second = kod_host::config::project::project_path_in(&base, "acme/web").unwrap();
+    let (result, out) = init_project(&second, "acme/web", &base, &api, &["", "n", ""]);
+    assert!(!result.unwrap(), "{out}");
+    assert!(!out.contains("API key"), "{out}");
+    assert_eq!(fs::read(base.join("host.json")).unwrap(), host_before);
+    let own = config(&second);
+    assert_eq!(own["networking"]["ingress_listen"], "127.0.0.1:3002");
+    assert_eq!(own["networking"]["gateway_listen"], "127.0.0.1:3003");
+    assert_eq!(
+        own["networking"]["sandbox_gateway_url"],
+        "http://host.docker.internal:3003"
+    );
+    assert_eq!(own["github"]["product"]["repo"], "acme/web");
+    assert!(
+        own.get("model").is_none() && own.get("sandbox").is_none(),
+        "{own}"
+    );
+}
+
+fn here(
+    default: &Path,
+    cwd: &Path,
+    dir: &Path,
+    gh: &Path,
+    answers: &[&str],
+) -> (anyhow::Result<bool>, String) {
+    drive(default, answers, |t, i, o| {
+        let options = Options {
+            gh: gh.to_path_buf(),
+            ..options(Mode::Quick, "http://unused.invalid")
+        };
+        kod_host::init::here::run(t, cwd, dir, Path::new("git"), i, o, options)
+    })
+}
+fn git(dir: &Path, args: &[&str]) {
+    assert!(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+/// A gh that is signed in as `me`, records `repo create`, and makes it the checkout's origin.
+fn signed_in_gh(dir: &Path) -> PathBuf {
+    let gh = dir.join("gh");
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in\n  api) echo me ;;\n  repo) echo \"$@\" >> '{0}/gh.calls'; for a; do last=\"$a\"; done; src=\"\"; prev=\"\"; for a; do [ \"$prev\" = --source ] && src=\"$a\"; prev=\"$a\"; done; git -C \"$src\" remote add origin \"https://github.com/me/$3.git\" ;;\nesac\n",
+        dir.display()
+    );
+    fs::write(&gh, script).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
+    gh
+}
+
+#[test]
+fn init_in_a_github_checkout_proposes_it_as_a_project() {
+    let (_dir, base) = host();
+    let root = base.parent().unwrap();
+    let work = root.join("work/app");
+    fs::create_dir_all(work.join("src")).unwrap();
+    git(&work, &["init", "-q"]);
+    git(
+        &work,
+        &["remote", "add", "origin", "git@github.com:acme/app.git"],
+    );
+    let gh = signed_in_gh(root);
+    let default = base.join("config.json");
+    let image = digest();
+    let (result, out) = here(
+        &default,
+        &work.join("src"),
+        &base,
+        &gh,
+        &["", "", "", "", "sk-test-key", &image, "n", ""],
+    );
+    assert!(!result.unwrap(), "{out}");
+    assert!(
+        out.contains("This folder is acme/app on GitHub. Set it up as a kod project? [Y/n]"),
+        "{out}"
+    );
+    let project = base.join("projects/acme--app/project.json");
+    assert_eq!(config(&project)["github"]["product"]["repo"], "acme/app");
+    assert!(!default.exists());
+    // Run again: it is a project now, so init updates it without asking which.
+    let (_, out) = here(&default, &work, &base, &gh, &[""]);
+    assert!(
+        out.contains("This folder is acme/app, a kod project: updating"),
+        "{out}"
+    );
+    assert!(!out.contains("Set it up"), "{out}");
+}
+
+#[test]
+fn init_says_to_migrate_a_single_file_config_first() {
+    let (_dir, base) = host();
+    let root = base.parent().unwrap();
+    let work = root.join("app");
+    fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q"]);
+    git(
+        &work,
+        &["remote", "add", "origin", "https://github.com/acme/app"],
+    );
+    let default = base.join("config.json");
+    fs::write(&default, "{}").unwrap();
+    let (result, out) = here(&default, &work, &base, &fake_gh(root, None), &[]);
+    assert!(result.is_err(), "{out}");
+    assert!(out.contains("kod-host migrate"), "{out}");
+    assert_eq!(fs::read(&default).unwrap(), b"{}");
+}
+
+#[test]
+fn init_offers_a_github_repository_for_a_checkout_without_one() {
+    let (_dir, base) = host();
+    let root = base.parent().unwrap();
+    let work = root.join("my tool");
+    fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q"]);
+    let gh = signed_in_gh(root);
+    let default = base.join("config.json");
+    // Declining sets up the single-file config, as init always did.
+    let image = digest();
+    let (_, out) = here(
+        &default,
+        &work,
+        &base,
+        &gh,
+        &["n", "", "", "sk-test-key", &image, "n", ""],
+    );
+    assert!(out.contains("Create the private GitHub repository me/my-tool for it with gh, and make it origin? [y/N]"), "{out}");
+    assert!(
+        out.contains("Then this sets up the single-file config"),
+        "{out}"
+    );
+    assert!(default.exists());
+    assert!(!root.join("gh.calls").exists());
+    fs::remove_file(&default).unwrap();
+    // Yes creates it (no commits yet, so nothing is pushed) and sets the project up.
+    let (_, out) = here(
+        &default,
+        &work,
+        &base,
+        &gh,
+        &["y", "", "", "", "sk-test-key", &image, "n", ""],
+    );
+    let calls = fs::read_to_string(root.join("gh.calls")).unwrap();
+    assert!(
+        calls.starts_with("repo create my-tool --private --remote origin --source"),
+        "{calls}"
+    );
+    assert!(!calls.contains("--push"), "{calls}");
+    assert!(
+        base.join("projects/me--my-tool/project.json").exists(),
+        "{out}"
+    );
+}
+
+#[test]
+fn init_offers_git_init_only_in_an_ordinary_folder() {
+    let (_dir, base) = host();
+    let root = base.parent().unwrap();
+    let work = root.join("notes");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("a.md"), "x").unwrap();
+    let gh = signed_in_gh(root);
+    let default = base.join("config.json");
+    let image = digest();
+    let (_, out) = here(
+        &default,
+        &work,
+        &base,
+        &gh,
+        &["y", "", "", "", "sk-test-key", &image, "n", ""],
+    );
+    assert!(out.contains("(1 files) is not a git repository"), "{out}");
+    assert!(work.join(".git").is_dir());
+    assert!(
+        base.join("projects/me--notes/project.json").exists(),
+        "{out}"
+    );
+    // A large folder gets no offer: plain init.
+    let big = root.join("big");
+    fs::create_dir_all(&big).unwrap();
+    for i in 0..1001 {
+        fs::write(big.join(format!("{i}")), "").unwrap();
+    }
+    let (_, out) = here(
+        &default,
+        &big,
+        &base,
+        &gh,
+        &["", "", "sk-test-key", &image, "n", ""],
+    );
+    assert!(!out.contains("git init"), "{out}");
+    assert!(!big.join(".git").exists());
+}

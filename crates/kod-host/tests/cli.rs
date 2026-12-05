@@ -142,7 +142,7 @@ fn project_names_a_file_under_the_kod_directory() {
         "acme/app",
     ]));
     assert!(err.contains("projects/acme--app/project.json"), "{err}");
-    // Not with an explicit config file, nor with init, nor with a malformed name.
+    // Not with an explicit config file, nor with migrate, nor with a malformed name.
     let err = run(binary().args(["check", "--project", "acme/app", "--config", "/c.json"]));
     assert!(err.contains("not both"), "{err}");
     let out = binary()
@@ -154,13 +154,11 @@ fn project_names_a_file_under_the_kod_directory() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("not both"));
     let err = run(binary().args(["migrate", "--project", "acme/app"]));
     assert!(err.contains("name it with --config"), "{err}");
-    let err = run(binary().args(["init", "--project", "acme/app"]));
-    assert!(err.contains("cannot create a project file"), "{err}");
     let err = run(binary().args(["check", "--project", "acme"]));
     assert!(err.contains("owner/name"), "{err}");
 }
 #[test]
-fn the_wizard_leaves_project_files_alone() {
+fn the_wizard_needs_a_project_files_host_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("project.json");
     let body = br#"{"host":"/nowhere/host.json"}"#;
@@ -174,7 +172,7 @@ fn the_wizard_leaves_project_files_alone() {
         let out = c.arg(&path).env_remove("KOD_CONFIG").output().unwrap();
         assert_eq!(out.status.code(), Some(2));
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("is a project file"), "{err}");
+        assert!(err.contains("cannot read host file"), "{err}");
     }
     assert_eq!(std::fs::read(&path).unwrap(), body);
 }

@@ -35,6 +35,43 @@ const PROJECT_ONLY: &[&str] = &[
     "/acceptance",
 ];
 
+/// Whether the setting at a JSON `pointer` belongs to one project rather than the host.
+pub fn project_only(pointer: &str) -> bool {
+    PROJECT_ONLY.iter().any(|p| {
+        pointer == *p
+            || pointer
+                .strip_prefix(p)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+/// The ingress and gateway ports a new project under `dir` can listen on: the first pair from
+/// 3000 up that no project there uses.
+pub fn free_ports(dir: &Path) -> (u16, u16) {
+    let mut used = std::collections::BTreeSet::new();
+    for (_, file) in registered(dir) {
+        let Some(v) = std::fs::read(&file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        else {
+            continue;
+        };
+        for key in ["ingress_listen", "gateway_listen"] {
+            if let Some(port) = v["networking"][key]
+                .as_str()
+                .and_then(|a| a.parse::<std::net::SocketAddr>().ok())
+            {
+                used.insert(port.port());
+            }
+        }
+    }
+    let mut port = 3000u16;
+    while used.contains(&port) || used.contains(&(port + 1)) {
+        port += 2;
+    }
+    (port, port + 1)
+}
+
 /// kod's own config directory: `$XDG_CONFIG_HOME/kod`, else `~/.config/kod`.
 pub fn kod_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
@@ -176,6 +213,80 @@ pub fn overrides(base: &Value, wanted: &Value) -> Value {
         ),
         _ => wanted.clone(),
     }
+}
+
+/// Split `overrides` of `base` into the leaves that only fill in a placeholder of `base` (an
+/// example value, zero or null: the host was never finished) and the ones that really differ.
+pub fn fills(base: &Value, overrides: &Value) -> (Value, Value) {
+    fn placeholder(v: &Value) -> bool {
+        match v {
+            Value::Null => true,
+            Value::Number(n) => n.as_u64() == Some(0),
+            Value::String(s) => {
+                s.starts_with("REQUIRED OWNER")
+                    || s.ends_with(".invalid")
+                    || matches!(s.as_str(), "owner/product" | "owner/tasks")
+            }
+            Value::Array(a) => a.is_empty() || a.iter().all(placeholder),
+            _ => false,
+        }
+    }
+    fn walk(
+        base: Option<&Value>,
+        over: &Value,
+        fill: &mut Map<String, Value>,
+        real: &mut Map<String, Value>,
+    ) {
+        let Value::Object(o) = over else { return };
+        for (k, v) in o {
+            let b = base.and_then(|b| b.get(k));
+            match (b, v) {
+                (Some(b @ Value::Object(_)), Value::Object(_)) => {
+                    let (mut f, mut r) = (Map::new(), Map::new());
+                    walk(Some(b), v, &mut f, &mut r);
+                    if !f.is_empty() {
+                        fill.insert(k.clone(), Value::Object(f));
+                    }
+                    if !r.is_empty() {
+                        real.insert(k.clone(), Value::Object(r));
+                    }
+                }
+                (Some(b), _) if placeholder(b) => {
+                    fill.insert(k.clone(), v.clone());
+                }
+                _ => {
+                    real.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    let (mut fill, mut real) = (Map::new(), Map::new());
+    walk(Some(base), overrides, &mut fill, &mut real);
+    (Value::Object(fill), Value::Object(real))
+}
+
+/// The dotted names of every leaf in `value`.
+pub fn leaves(value: &Value) -> Vec<String> {
+    fn walk(prefix: &str, v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(o) if !o.is_empty() => {
+                for (k, v) in o {
+                    let name = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    walk(&name, v, out);
+                }
+            }
+            _ => out.push(prefix.to_string()),
+        }
+    }
+    let mut out = Vec::new();
+    if value.as_object().is_some_and(|o| !o.is_empty()) {
+        walk("", value, &mut out);
+    }
+    out
 }
 
 /// The dotted names of leaves in `base` that `wanted` lacks: values a project would inherit from
@@ -608,5 +719,39 @@ mod tests {
         );
         let merged = merge(host, over);
         assert_eq!(merged["model"]["max_tokens"], 2);
+    }
+
+    #[test]
+    fn project_only_settings_and_free_ports() {
+        assert!(project_only("/paths/run_root"));
+        assert!(project_only("/github/product"));
+        assert!(!project_only("/github/app/private_key"));
+        assert!(!project_only("/pathsx"));
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(free_ports(tmp.path()), (3000, 3001));
+        let file = project_path_in(tmp.path(), "a/b").unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, r#"{"networking":{"ingress_listen":"127.0.0.1:3000","gateway_listen":"127.0.0.1:3003"}}"#).unwrap();
+        assert_eq!(free_ports(tmp.path()), (3004, 3005));
+    }
+
+    #[test]
+    fn fills_go_to_the_host_and_real_differences_stay() {
+        let host = json!({"github": {"app": {"app_id": 0, "private_key": "/k"}, "agent_name": "REQUIRED OWNER VALUE"}, "model": {"max_tokens": 100}});
+        let over = json!({"github": {"app": {"app_id": 5}, "agent_name": "kod"}, "model": {"max_tokens": 50, "provider": "chatgpt"}});
+        let (fill, real) = fills(&host, &over);
+        assert_eq!(
+            fill,
+            json!({"github": {"app": {"app_id": 5}, "agent_name": "kod"}})
+        );
+        assert_eq!(
+            real,
+            json!({"model": {"max_tokens": 50, "provider": "chatgpt"}})
+        );
+        assert_eq!(
+            leaves(&fill),
+            vec!["github.agent_name", "github.app.app_id"]
+        );
+        assert!(leaves(&json!({})).is_empty());
     }
 }
